@@ -449,7 +449,7 @@ paidVidzAuthRouter.post('/verify', async (req, res) => {
 
   const nonceHash = createHash('sha256').update(nonce).digest('hex');
   const now = Date.now();
-  let tx: Awaited<ReturnType<DatabaseDatabaseClient['transaction']>> | null = null;
+  let tx: Awaited<ReturnType<DatabaseClient['transaction']>> | null = null;
   try {
     tx = await db.transaction('write');
     const stored = await tx.execute({

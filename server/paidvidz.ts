@@ -114,6 +114,10 @@ paidVidzRouter.post('/auth/challenge', async (req, res) => {
   try {
     await ensureAuthTable();
     await db.execute({
+      sql: `DELETE FROM paidvidz_auth_challenges WHERE expires_at < ? OR consumed_at < ?`,
+      args: [now, now - 24 * 60 * 60 * 1000],
+    });
+    await db.execute({
       sql: `INSERT INTO paidvidz_auth_challenges
         (id, challenge, address, network, expires_at, consumed_at, created_at)
         VALUES (?, ?, ?, ?, ?, NULL, ?)`,
@@ -186,7 +190,8 @@ paidVidzRouter.get('/auth/session', (req, res) => {
   return res.json({ authenticated: true, address: session.address, network: session.network });
 });
 
-paidVidzRouter.post('/auth/logout', (_req, res) => {
+paidVidzRouter.post('/auth/logout', (req, res) => {
+  if (!requestHasAllowedOrigin(req)) return res.status(403).json({ error: 'origin_not_allowed' });
   setSessionCookie(res, null);
   return res.json({ authenticated: false });
 });
@@ -256,6 +261,7 @@ paidVidzRouter.get('/orders', async (req, res) => {
 });
 
 paidVidzRouter.post('/orders', async (req, res) => {
+  if (!requestHasAllowedOrigin(req)) return res.status(403).json({ error: 'origin_not_allowed' });
   const session = requestSession(req);
   if (!session) return res.status(401).json({ error: 'wallet_auth_required' });
   const address = session.address;

@@ -3,7 +3,7 @@ import { createClient, type Client } from '@libsql/client';
 import { hmac } from '@noble/hashes/hmac';
 import { ripemd160 } from '@noble/hashes/ripemd160';
 import { sha256 } from '@noble/hashes/sha256';
-import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
+import { concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
 import * as secp from '@noble/secp256k1';
 import { Router, type Request, type Response } from 'express';
 
@@ -26,12 +26,11 @@ let database: Client | null = null;
 let schemaReady: Promise<void> | null = null;
 
 function getDatabase(): Client | null {
-  if (!process.env.TURSO_URL || !process.env.TURSO_AUTH_TOKEN) return null;
+  const url = process.env.TURSO_URL;
+  const authToken = process.env.TURSO_AUTH_TOKEN;
+  if (!url || !authToken) return null;
   if (!database) {
-    database = createClient({
-      url: process.env.TURSO_URL,
-      authToken: process.env.TURSO_AUTH_TOKEN,
-    });
+    database = createClient({ url, authToken });
   }
   return database;
 }
@@ -95,7 +94,7 @@ function pubkeyToAddress(pubkey: Uint8Array, network: 'mainnet' | 'testnet'): st
   return base58Encode(concatBytes(payload, checksum));
 }
 
-function buildChallengeMessage(challenge: {
+export function buildChallengeMessage(challenge: {
   audience: string;
   origin: string;
   chain: 'ZeroChain';
@@ -118,13 +117,35 @@ function buildChallengeMessage(challenge: {
   ].join('\n');
 }
 
+export function verifyWalletChallengeSignature(
+  message: string,
+  signature: string,
+  pubkeyHex: string,
+  address: string,
+  network: 'mainnet' | 'testnet',
+): boolean {
+  try {
+    if (!/^[0-9a-f]{128}$/i.test(signature)
+      || !/^(?:[0-9a-f]{66}|[0-9a-f]{130})$/i.test(pubkeyHex)) return false;
+    const pubkey = hexToBytes(pubkeyHex);
+    if (pubkeyToAddress(pubkey, network) !== address) return false;
+    return secp.verify(signature, sha256(utf8ToBytes(message)), pubkey);
+  } catch {
+    return false;
+  }
+}
+
 function parseCookie(req: Request, name: string): string | null {
   const header = req.headers.cookie || '';
   for (const part of header.split(';')) {
     const separator = part.indexOf('=');
     if (separator < 0) continue;
     if (part.slice(0, separator).trim() === name) {
-      return decodeURIComponent(part.slice(separator + 1).trim());
+      try {
+        return decodeURIComponent(part.slice(separator + 1).trim());
+      } catch {
+        return null;
+      }
     }
   }
   return null;
@@ -296,6 +317,7 @@ paidVidzAuthRouter.post('/verify', async (req, res) => {
   if (address.length !== 35 || (network !== 'mainnet' && network !== 'testnet')
     || audience !== 'PaidVidz' || origin !== APP_ORIGIN || challenge.chain !== 'ZeroChain'
     || !/^[A-Za-z0-9_-]{43}$/.test(nonce)
+    || typeof challenge.issuedAt !== 'number' || typeof challenge.expiresAt !== 'number'
     || !Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt)
     || expiresAt <= Date.now() || issuedAt > Date.now() + CLOCK_SKEW_MS
     || expiresAt <= issuedAt || expiresAt - issuedAt > CHALLENGE_TTL_MS
@@ -316,21 +338,15 @@ paidVidzAuthRouter.post('/verify', async (req, res) => {
   });
   if (challenge.message !== canonical) return res.status(400).json({ error: 'challenge_message_mismatch' });
 
-  let pubkey: Uint8Array;
-  try {
-    pubkey = hexToBytes(pubkeyHex);
-  } catch {
-    return res.status(400).json({ error: 'invalid_public_key' });
+  if (!verifyWalletChallengeSignature(canonical, signature, pubkeyHex, address, network)) {
+    return res.status(403).json({ error: 'invalid_wallet_signature_or_address' });
   }
 
-  const digest = sha256(utf8ToBytes(canonical));
-  if (!secp.verify(signature, digest, pubkey)) return res.status(403).json({ error: 'invalid_wallet_signature' });
-  if (pubkeyToAddress(pubkey, network) !== address) return res.status(403).json({ error: 'wallet_address_mismatch' });
-
   const nonceHash = createHash('sha256').update(nonce).digest('hex');
-  const tx = await db.transaction('write');
   const now = Date.now();
+  let tx: Awaited<ReturnType<Client['transaction']>> | null = null;
   try {
+    tx = await db.transaction('write');
     const stored = await tx.execute({
       sql: `SELECT address, network, audience, origin, issued_at, expires_at, consumed_at
         FROM paidvidz_auth_challenges WHERE nonce_hash = ? LIMIT 1`,
@@ -364,7 +380,7 @@ paidVidzAuthRouter.post('/verify', async (req, res) => {
     }
     await tx.commit();
   } catch (error) {
-    await tx.rollback();
+    if (tx) { try { await tx.rollback(); } catch { /* transaction already closed */ } }
     console.error('[paidvidz auth verify] failed:', error);
     return res.status(503).json({ error: 'auth_storage_unavailable' });
   }
@@ -441,11 +457,12 @@ paidVidzRouter.post('/orders', async (req, res) => {
   const priceMinor = (impressions * pricePerThousandUsdCents) / 1000;
   if (!Number.isSafeInteger(priceMinor)) return res.status(400).json({ error: 'price_overflow' });
 
-  const tx = await db.transaction('write');
   const now = Date.now();
   const videoRecordId = randomBytes(16).toString('hex');
   const orderId = randomBytes(16).toString('hex');
+  let tx: Awaited<ReturnType<Client['transaction']>> | null = null;
   try {
+    tx = await db.transaction('write');
     const existing = await tx.execute({
       sql: `SELECT v.id AS video_id, v.title, v.video_url, v.provider_video_id,
           v.placement, v.status AS video_status, v.created_at,
@@ -499,7 +516,7 @@ paidVidzRouter.post('/orders', async (req, res) => {
     await tx.commit();
     return res.status(201).json({ order: orderDto(created.rows[0] as Record<string, unknown>), reused: false });
   } catch (error) {
-    await tx.rollback();
+    if (tx) { try { await tx.rollback(); } catch { /* transaction already closed */ } }
     console.error('[paidvidz create order] failed:', error);
     return res.status(503).json({ error: 'shared_ads_storage_unavailable' });
   }

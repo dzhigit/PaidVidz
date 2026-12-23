@@ -446,7 +446,7 @@ function LandingPage({
       <main className="landing-main">
         <section className="hero">
           <div className="hero-copy">
-            <span className="eyebrow"><span className="eyebrow-dot" /> ADVERTISING FOR THE ZERO MINER ECOSYSTEM</span>
+            <span className="eyebrow"><span className="eyebrow-dot" /> ADVERTISING FOR THE ALTYNZ ECOSYSTEM</span>
             <h1>Your video.<br /><span>Your audience.</span></h1>
             <p className="hero-description">
               Launch video campaigns and reach the AltynZ community through Subway Runner.
@@ -587,7 +587,7 @@ export default function App() {
   function connectWallet() {
     setError('');
     if (!window.opener || window.opener === window) {
-      setError('Please open PaidVidz from the ZeroMiner wallet to connect securely.');
+      setError('Please open PaidVidz from the AltynZ Wallet to connect securely.');
       return;
     }
     const id = globalThis.crypto?.randomUUID?.() ?? `paidvidz-${Date.now()}-${Math.random().toString(36).slice(2)}`;

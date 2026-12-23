@@ -50,6 +50,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
   const [title, setTitle] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
   const [impressions, setImpressions] = useState(1000);
+  const [activeView, setActiveView] = useState<'overview' | 'campaigns' | 'create' | 'payments'>('overview');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -57,19 +58,24 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
 
   async function loadOrders() {
     setLoading(true);
+    setError('');
     try {
-      const data = await api<{ orders: AdvertiserOrder[] }>(
-        `/api/advertiser/orders`,
-      );
+      const data = await api<{ orders: AdvertiserOrder[] }>('/api/advertiser/orders');
       setOrders(data.orders);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not load orders');
+      setError(cause instanceof Error ? cause.message : 'Could not load campaigns');
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => { void loadOrders(); }, [advertiserAddress]);
+
+  const totalOrdered = orders.reduce((sum, order) => sum + order.impressionsOrdered, 0);
+  const totalDelivered = orders.reduce((sum, order) => sum + order.impressionsServed, 0);
+  const pendingOrders = orders.filter((order) => order.paymentStatus === 'pending' || order.videoStatus === 'pending_review').length;
+  const totalSpend = orders.reduce((sum, order) => sum + order.priceMinor, 0);
+  const estimatedPrice = impressions / 1000;
 
   async function createOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -78,101 +84,192 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
     setNotice('');
     try {
       const idempotencyKey = globalThis.crypto?.randomUUID?.()
-        ?? `pv-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        ?? \`pv-\${Date.now()}-\${Math.random().toString(36).slice(2)}\`;
       const result = await api<{ order: AdvertiserOrder; reused: boolean }>('/api/advertiser/orders', {
         method: 'POST',
         body: JSON.stringify({ title, videoUrl, impressions, idempotencyKey }),
       });
-      setNotice(result.reused ? 'This order was already submitted.' : 'Order submitted. It is now waiting for moderation and payment verification.');
+      setNotice(result.reused
+        ? 'This campaign was already submitted.'
+        : 'Campaign submitted. It is now waiting for moderation and payment verification.');
       setTitle('');
       setVideoUrl('');
+      setActiveView('campaigns');
       await loadOrders();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not submit order');
+      setError(cause instanceof Error ? cause.message : 'Could not submit campaign');
     } finally {
       setBusy(false);
     }
   }
 
+  const navigation = [
+    { id: 'overview' as const, label: 'Overview', icon: '◫' },
+    { id: 'campaigns' as const, label: 'Campaigns', icon: '▤' },
+    { id: 'create' as const, label: 'New campaign', icon: '+' },
+    { id: 'payments' as const, label: 'Payments', icon: '↗' },
+  ];
+
+  function campaignStatus(order: AdvertiserOrder) {
+    if (order.videoStatus === 'rejected' || order.orderStatus === 'rejected') return 'Rejected';
+    if (order.paymentStatus === 'confirmed' && order.orderStatus === 'active') return 'Active';
+    if (order.videoStatus === 'pending_review') return 'In review';
+    if (order.paymentStatus === 'pending') return 'Awaiting payment';
+    if (order.orderStatus === 'completed') return 'Completed';
+    return order.orderStatus.replaceAll('_', ' ');
+  }
+
+  function CampaignRows({ items }: { items: AdvertiserOrder[] }) {
+    if (loading) return <div className="cabinet-empty">Loading campaigns…</div>;
+    if (!items.length) return (
+      <div className="cabinet-empty">
+        <span className="empty-symbol">▤</span>
+        <h3>No campaigns yet</h3>
+        <p>Your submitted videos and delivery statistics will appear here.</p>
+        <button className="cabinet-button primary" type="button" onClick={() => setActiveView('create')}>Create your first campaign</button>
+      </div>
+    );
+    return (
+      <div className="campaign-table-wrap">
+        <table className="campaign-table">
+          <thead><tr><th>Campaign</th><th>Status</th><th>Impressions</th><th>Delivered</th><th>Budget</th><th /></tr></thead>
+          <tbody>
+            {items.map((order) => (
+              <tr key={order.id}>
+                <td>
+                  <div className="campaign-name">{order.title}</div>
+                  <div className="campaign-sub">{new Date(order.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} · Subway Runner</div>
+                </td>
+                <td><span className={\`campaign-status \${order.paymentStatus === 'confirmed' && order.orderStatus === 'active' ? 'is-active' : order.videoStatus === 'rejected' ? 'is-rejected' : 'is-pending'}\`}>{campaignStatus(order)}</span></td>
+                <td>{numberLabel(order.impressionsOrdered)}</td>
+                <td>{numberLabel(order.impressionsServed)}</td>
+                <td>{moneyLabel(order.priceMinor, order.currency)}</td>
+                <td><a className="table-link" href={\`https://www.youtube.com/watch?v=\${order.providerVideoId}\`} target="_blank" rel="noreferrer">Open video ↗</a></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark">PV</div>
-          <div><h1>PaidVidz</h1><p>Advertising campaigns for the ZeroMiner audience</p></div>
-        </div>
-        <div className="topbar-meta">
-          <span className="pill">Advertiser cabinet</span>
-          <span className="pill subtle mono">{advertiserAddress.slice(0, 9)}…{advertiserAddress.slice(-6)}</span>
-        </div>
-      </header>
-
-      {error && <div className="alert error" role="alert">{error}</div>}
-      {notice && <div className="alert success" role="status">{notice}</div>}
-
-      <main className="layout">
-        <section className="panel">
-          <h2>Create video campaign</h2>
-          <p className="muted">Submit a YouTube video for placement in ZeroMiner Subway Runner. Every order enters moderation before publication.</p>
-          <form className="stack" onSubmit={createOrder}>
-            <label className="field">
-              <span>Campaign name</span>
-              <input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={80} placeholder="My campaign" required />
-            </label>
-            <label className="field">
-              <span>YouTube video URL</span>
-              <input value={videoUrl} onChange={(event) => setVideoUrl(event.target.value)} placeholder="https://youtube.com/shorts/…" required />
-            </label>
-            <label className="field">
-              <span>Impression package</span>
-              <select value={impressions} onChange={(event) => setImpressions(Number(event.target.value))}>
-                {[1000, 2500, 5000, 10000].map((value) => <option key={value} value={value}>{numberLabel(value)} impressions</option>)}
-              </select>
-            </label>
-            <div className="price-line">
-              <span>Placement</span>
-              <strong>Subway Runner · Shorts</strong>
-            </div>
-            <button className="primary" type="submit" disabled={busy}>
-              {busy ? 'Submitting…' : 'Submit campaign'}
+    <div className="cabinet-shell">
+      <aside className="cabinet-sidebar">
+        <a className="cabinet-brand" href="/" aria-label="PaidVidz">
+          <span className="cabinet-brand-mark">PV</span>
+          <span>PaidVidz<small>ADVERTISER PLATFORM</small></span>
+        </a>
+        <div className="sidebar-label">WORKSPACE</div>
+        <nav className="cabinet-nav" aria-label="Main navigation">
+          {navigation.map((item) => (
+            <button key={item.id} type="button" className={\`cabinet-nav-item \${activeView === item.id ? 'selected' : ''}\`} onClick={() => { setActiveView(item.id); setError(''); setNotice(''); }}>
+              <span className="nav-icon">{item.icon}</span>{item.label}
+              {item.id === 'campaigns' && orders.length > 0 && <span className="nav-count">{orders.length}</span>}
             </button>
-          </form>
-          <p className="muted" style={{ marginTop: 16 }}>
-            Payment is not collected by this form. The order stays inactive until the Altynka payment is verified on-chain and the video is approved.
-          </p>
-        </section>
+          ))}
+        </nav>
+        <div className="sidebar-spacer" />
+        <div className="sidebar-wallet">
+          <span className="wallet-dot" />
+          <div><small>CONNECTED WALLET</small><strong>{advertiserAddress.slice(0, 8)}…{advertiserAddress.slice(-6)}</strong></div>
+        </div>
+        <div className="sidebar-foot">POWERED BY ALTYNZ</div>
+      </aside>
 
-        <section className="panel">
-          <div className="panel-heading">
-            <h2>Your orders</h2>
-            <button type="button" className="secondary" onClick={() => void loadOrders()} disabled={loading}>Refresh</button>
+      <div className="cabinet-content">
+        <header className="cabinet-topbar">
+          <div className="breadcrumb">PaidVidz <span>/</span> Advertiser</div>
+          <div className="topbar-right">
+            <span className="connection-state"><i /> Wallet connected</span>
+            <button className="icon-button" type="button" onClick={() => void loadOrders()} disabled={loading} aria-label="Refresh data" title="Refresh data">↻</button>
+            <span className="avatar-mark">A</span>
           </div>
-          {loading ? <p className="muted">Loading orders…</p> : orders.length === 0 ? (
-            <div className="empty"><h3>No campaigns yet</h3><p className="muted">Your submitted campaigns will appear here.</p></div>
-          ) : (
-            <div className="orders">
-              {orders.map((order) => (
-                <article className="order" key={order.id}>
-                  <div className="order-top">
-                    <div><h3>{order.title}</h3><p className="muted">{numberLabel(order.impressionsOrdered)} impressions · {order.placement}</p></div>
-                    <span className={`status ${order.orderStatus}`}>{orderStatusLabel(order)}</span>
-                  </div>
-                  <div className="order-meta">
-                    <span>Delivered: {numberLabel(order.impressionsServed)} / {numberLabel(order.impressionsOrdered)}</span>
-                    <span>Payment: {order.paymentStatus}</span>
-                    {order.priceMinor > 0 && <span>Price: {moneyLabel(order.priceMinor, order.currency)}</span>}
-                  </div>
-                  <a className="order-video-link" href={`https://www.youtube.com/watch?v=${order.providerVideoId}`} target="_blank" rel="noreferrer">Open submitted video ↗</a>
-                </article>
-              ))}
+        </header>
+
+        <main className="cabinet-main">
+          <div className="page-heading">
+            <div>
+              <div className="page-kicker">ADVERTISER WORKSPACE</div>
+              <h1>{activeView === 'overview' ? 'Overview' : activeView === 'campaigns' ? 'Campaigns' : activeView === 'create' ? 'Create campaign' : 'Payments'}</h1>
+              <p>{activeView === 'overview' ? 'Track your video campaigns and audience reach.' : activeView === 'campaigns' ? 'Manage submitted videos and monitor delivery.' : activeView === 'create' ? 'Set up a video placement in the ZeroMiner ecosystem.' : 'Review campaign budgets and payment status.'}</p>
             </div>
+            {activeView !== 'create' && <button className="cabinet-button primary" type="button" onClick={() => { setActiveView('create'); setError(''); setNotice(''); }}>＋ New campaign</button>}
+          </div>
+
+          {error && <div className="cabinet-alert error" role="alert">{error}</div>}
+          {notice && <div className="cabinet-alert success" role="status">{notice}</div>}
+
+          {activeView === 'overview' && (
+            <>
+              <section className="metric-grid">
+                <article className="metric-card"><span>Total campaigns</span><strong>{numberLabel(orders.length)}</strong><small>All submitted campaigns</small><i>▤</i></article>
+                <article className="metric-card"><span>Impressions ordered</span><strong>{numberLabel(totalOrdered)}</strong><small>Across all campaigns</small><i>◎</i></article>
+                <article className="metric-card"><span>Impressions delivered</span><strong>{numberLabel(totalDelivered)}</strong><small>Verified delivery count</small><i>↗</i></article>
+                <article className="metric-card"><span>Awaiting action</span><strong>{numberLabel(pendingOrders)}</strong><small>Moderation or payment pending</small><i>◷</i></article>
+              </section>
+              <section className="overview-grid">
+                <article className="cabinet-card recent-card">
+                  <div className="card-heading"><div><h2>Recent campaigns</h2><p>Your latest submitted videos</p></div><button className="text-button" type="button" onClick={() => setActiveView('campaigns')}>View all ↗</button></div>
+                  <CampaignRows items={orders.slice(0, 5)} />
+                </article>
+                <aside className="cabinet-card quick-card">
+                  <div className="card-heading"><div><h2>Start advertising</h2><p>Reach the ZeroMiner audience</p></div></div>
+                  <div className="quick-visual"><span>PV</span><div><b>Video placements</b><small>Subway Runner · YouTube Shorts</small></div></div>
+                  <div className="quick-price"><span>Starting price</span><strong>$1.00 <small>/ 1,000 views</small></strong></div>
+                  <p className="quick-note">Every submission is reviewed before it can appear in the game. Payment verification is handled separately.</p>
+                  <button className="cabinet-button primary full" type="button" onClick={() => setActiveView('create')}>Create campaign <span>→</span></button>
+                </aside>
+              </section>
+            </>
           )}
-        </section>
-      </main>
-      <footer className="footer">
-        <span>PaidVidz · ZeroMiner advertising</span>
-        <span>Campaigns are moderated before going live</span>
-      </footer>
+
+          {activeView === 'campaigns' && (
+            <section className="cabinet-card">
+              <div className="card-heading"><div><h2>All campaigns</h2><p>{orders.length} submitted {orders.length === 1 ? 'campaign' : 'campaigns'}</p></div></div>
+              <CampaignRows items={orders} />
+            </section>
+          )}
+
+          {activeView === 'create' && (
+            <section className="create-layout">
+              <article className="cabinet-card create-card">
+                <div className="card-heading"><div><h2>Campaign details</h2><p>Choose a video and an impression package.</p></div></div>
+                <form className="cabinet-form" onSubmit={createOrder}>
+                  <label className="cabinet-field"><span>Campaign name</span><input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={80} placeholder="e.g. Summer launch" required /></label>
+                  <label className="cabinet-field"><span>YouTube video URL</span><input type="url" value={videoUrl} onChange={(event) => setVideoUrl(event.target.value)} placeholder="https://youtube.com/shorts/…" required /><small>Use a public YouTube video or Shorts link.</small></label>
+                  <fieldset className="package-field"><legend>Impression package</legend><div className="package-options">
+                    {[1000, 2500, 5000, 10000].map((value) => <button key={value} type="button" className={impressions === value ? 'package-option chosen' : 'package-option'} onClick={() => setImpressions(value)}><strong>{numberLabel(value)}</strong><small>impressions</small></button>)}
+                  </div></fieldset>
+                  <div className="form-submit-row"><span>Placement <b>Subway Runner · Shorts</b></span><button className="cabinet-button primary" type="submit" disabled={busy}>{busy ? 'Submitting…' : 'Submit campaign →'}</button></div>
+                </form>
+              </article>
+              <aside className="cabinet-card estimate-card">
+                <div className="card-heading"><div><h2>Order estimate</h2><p>Calculated using current rate</p></div></div>
+                <div className="estimate-amount">{moneyLabel(Math.round(estimatedPrice * 100), 'USD')}</div>
+                <div className="estimate-line"><span>Impressions</span><strong>{numberLabel(impressions)}</strong></div>
+                <div className="estimate-line"><span>Rate</span><strong>$1.00 / 1,000</strong></div>
+                <div className="estimate-line total"><span>Estimated total</span><strong>{moneyLabel(Math.round(estimatedPrice * 100), 'USD')}</strong></div>
+                <div className="estimate-warning"><span>ⓘ</span><p>Submitting an order does not collect payment or activate the campaign. It first enters moderation and awaits Altynka payment verification.</p></div>
+              </aside>
+            </section>
+          )}
+
+          {activeView === 'payments' && (
+            <section className="cabinet-card">
+              <div className="card-heading"><div><h2>Campaign payments</h2><p>Order totals and current payment state</p></div><strong className="payment-total">{moneyLabel(totalSpend, orders[0]?.currency || 'USD')}</strong></div>
+              {!orders.length && !loading ? <div className="cabinet-empty"><h3>No payments yet</h3><p>Payment records will appear after you submit a campaign.</p></div> : (
+                <div className="campaign-table-wrap"><table className="campaign-table"><thead><tr><th>Campaign</th><th>Order amount</th><th>Payment status</th><th>Created</th></tr></thead><tbody>
+                  {orders.map((order) => <tr key={order.id}><td><div className="campaign-name">{order.title}</div><div className="campaign-sub">Order {order.id.slice(0, 8)}</div></td><td>{moneyLabel(order.priceMinor, order.currency)}</td><td><span className={\`campaign-status \${order.paymentStatus === 'confirmed' ? 'is-active' : 'is-pending'}\`}>{order.paymentStatus.replaceAll('_', ' ')}</span></td><td>{new Date(order.createdAt).toLocaleDateString()}</td></tr>)}
+                </tbody></table></div>
+              )}
+              <p className="payment-disclaimer">Payments are not processed inside this cabinet yet. An order remains inactive until the Altynka transfer is verified on-chain.</p>
+            </section>
+          )}
+
+          <footer className="cabinet-footer"><span>PaidVidz · AltynGroup</span><span>Advertising for the ZeroMiner ecosystem</span></footer>
+        </main>
+      </div>
     </div>
   );
 }

@@ -63,7 +63,8 @@ testCase('supports a separately registered chain verifier without changing ZeroC
     expiresAt: 1_800_000_300_000,
   };
   const message = buildChallengeMessage(challenge);
-  assert.ok(message.includes('chain:Solana\\nnetwork:devnet'));
+  assert.ok(message.split(String.fromCharCode(10)).includes('chain:Solana'));
+  assert.ok(message.split(String.fromCharCode(10)).includes('network:devnet'));
   assert.equal(verifyWalletChallengeWithAdapter(
     'Solana', message, 'solana-proof', 'solana-public-key', challenge.address, 'devnet',
   ), true);

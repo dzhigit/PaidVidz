@@ -69,7 +69,7 @@ function orderStatusLabel(order: AdvertiserOrder): string {
   return order.orderStatus;
 }
 
-function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
+function CabinetApp({ advertiserAddress, onLogout }: { advertiserAddress: string; onLogout: () => Promise<void> }) {
   const [orders, setOrders] = useState<AdvertiserOrder[]>([]);
   const [title, setTitle] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
@@ -281,6 +281,9 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
             <span className="connection-state"><i /> Wallet connected</span>
             <button className="icon-button" type="button" onClick={() => void loadOrders()} disabled={loading} aria-label="Refresh data" title="Refresh data">↻</button>
             <span className="avatar-mark">A</span>
+            <button className="text-button" type="button" onClick={() => {
+              void onLogout().catch((cause) => setError(cause instanceof Error ? cause.message : 'Could not sign out.'));
+            }}>Sign out</button>
           </div>
         </header>
 
@@ -703,6 +706,17 @@ export default function App() {
     }, WALLET_ORIGIN);
   }
 
-  if (session) return <CabinetApp advertiserAddress={session.address} />;
+  async function logoutWalletSession() {
+    const response = await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+    });
+    const data = await response.json().catch(() => ({})) as { error?: string };
+    if (!response.ok) throw new Error(data.error || 'Could not sign out.');
+    setSession(null);
+    setError('');
+  }
+
+  if (session) return <CabinetApp advertiserAddress={session.address} onLogout={logoutWalletSession} />;
   return <LandingPage onConnect={connectWallet} connecting={connecting} error={error} />;
 }

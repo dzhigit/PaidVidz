@@ -179,15 +179,15 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
 
 type WalletSession = {
   address: string;
-  network: 'mainnet' | 'testnet';
-  chain: 'ZeroChain';
+  network: string;
+  chain: string;
 };
 
 type WalletAuthChallenge = {
   audience: string;
   origin: string;
-  chain: 'ZeroChain';
-  network: 'mainnet' | 'testnet';
+  chain: string;
+  network: string;
   address: string;
   nonce: string;
   issuedAt: number;
@@ -202,8 +202,9 @@ type WalletBridgeResponse = {
   ok: boolean;
   session?: WalletSession;
   address?: string;
-  network?: 'mainnet' | 'testnet';
-  chain?: 'ZeroChain';
+  network?: string;
+  chain?: string;
+  publicKey?: string;
   signature?: string;
   pubkey?: string;
   error?: string;
@@ -211,7 +212,7 @@ type WalletBridgeResponse = {
 
 const WALLET_ORIGIN = import.meta.env.VITE_ZEROCHAIN_WALLET_ORIGIN || 'https://altynz.cc';
 
-function requestWalletChallengeSignature(challenge: WalletAuthChallenge): Promise<Pick<WalletBridgeResponse, 'address' | 'network' | 'chain' | 'signature' | 'pubkey'>> {
+function requestWalletChallengeSignature(challenge: WalletAuthChallenge): Promise<Pick<WalletBridgeResponse, 'address' | 'network' | 'chain' | 'signature' | 'pubkey' | 'publicKey'>> {
   const target = window.opener;
   if (!target || target.closed) return Promise.reject(new Error('Open PaidVidz from the AltynZ wallet to sign in.'));
   const id = globalThis.crypto?.randomUUID?.()
@@ -231,12 +232,13 @@ function requestWalletChallengeSignature(challenge: WalletAuthChallenge): Promis
         reject(new Error(data.error || 'Wallet signature request was rejected.'));
         return;
       }
+      const publicKey = data.publicKey || data.pubkey;
       if (data.address !== challenge.address || data.network !== challenge.network
-        || data.chain !== 'ZeroChain' || !data.signature || !data.pubkey) {
+        || data.chain !== challenge.chain || !data.signature || !publicKey) {
         reject(new Error('The wallet returned an invalid challenge signature.'));
         return;
       }
-      resolve({ address: data.address, network: data.network, chain: data.chain, signature: data.signature, pubkey: data.pubkey });
+      resolve({ address: data.address, network: data.network, chain: data.chain, signature: data.signature, pubkey: data.pubkey || publicKey, publicKey });
     };
     const timeout = window.setTimeout(() => {
       cleanup();
@@ -358,6 +360,7 @@ export default function App() {
           challenge: challengeData.challenge,
           signature: proof.signature,
           pubkey: proof.pubkey,
+          publicKey: proof.publicKey || proof.pubkey,
         }),
       });
       const verifyData = await verifyResponse.json() as { session?: WalletSession; error?: string };
@@ -366,7 +369,7 @@ export default function App() {
       }
       if (verifyData.session.address !== walletSession.address
         || verifyData.session.network !== walletSession.network
-        || verifyData.session.chain !== 'ZeroChain') {
+        || verifyData.session.chain !== walletSession.chain) {
         throw new Error('The server returned a different wallet session.');
       }
       setSession(verifyData.session);
@@ -386,7 +389,7 @@ export default function App() {
         return data.session ?? null;
       })
       .then((savedSession) => {
-        if (active && savedSession?.address && savedSession.chain === 'ZeroChain') setSession(savedSession);
+        if (active && savedSession?.address && savedSession.chain) setSession(savedSession);
       })
       .catch(() => undefined);
     return () => { active = false; };
@@ -399,7 +402,7 @@ export default function App() {
       const data = event.data;
       if (!data || data.type !== 'ALTYNZ_WALLET_RESPONSE' || data.version !== 1 || data.requestId !== requestId) return;
       setRequestId('');
-      if (!data.ok || !data.session?.address || data.session.chain !== 'ZeroChain') {
+      if (!data.ok || !data.session?.address || !data.session.chain) {
         setConnecting(false);
         setError(data.error || 'AltynZ wallet did not authorize this session.');
         return;

@@ -84,7 +84,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
     setNotice('');
     try {
       const idempotencyKey = globalThis.crypto?.randomUUID?.()
-        ?? \`pv-\${Date.now()}-\${Math.random().toString(36).slice(2)}\`;
+        ?? `pv-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const result = await api<{ order: AdvertiserOrder; reused: boolean }>('/api/advertiser/orders', {
         method: 'POST',
         body: JSON.stringify({ title, videoUrl, impressions, idempotencyKey }),
@@ -140,11 +140,11 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
                   <div className="campaign-name">{order.title}</div>
                   <div className="campaign-sub">{new Date(order.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} · Subway Runner</div>
                 </td>
-                <td><span className={\`campaign-status \${order.paymentStatus === 'confirmed' && order.orderStatus === 'active' ? 'is-active' : order.videoStatus === 'rejected' ? 'is-rejected' : 'is-pending'}\`}>{campaignStatus(order)}</span></td>
+                <td><span className={`campaign-status ${order.paymentStatus === 'confirmed' && order.orderStatus === 'active' ? 'is-active' : order.videoStatus === 'rejected' ? 'is-rejected' : 'is-pending'}`}>{campaignStatus(order)}</span></td>
                 <td>{numberLabel(order.impressionsOrdered)}</td>
                 <td>{numberLabel(order.impressionsServed)}</td>
                 <td>{moneyLabel(order.priceMinor, order.currency)}</td>
-                <td><a className="table-link" href={\`https://www.youtube.com/watch?v=\${order.providerVideoId}\`} target="_blank" rel="noreferrer">Open video ↗</a></td>
+                <td><a className="table-link" href={`https://www.youtube.com/watch?v=${order.providerVideoId}`} target="_blank" rel="noreferrer">Open video ↗</a></td>
               </tr>
             ))}
           </tbody>
@@ -163,7 +163,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
         <div className="sidebar-label">WORKSPACE</div>
         <nav className="cabinet-nav" aria-label="Main navigation">
           {navigation.map((item) => (
-            <button key={item.id} type="button" className={\`cabinet-nav-item \${activeView === item.id ? 'selected' : ''}\`} onClick={() => { setActiveView(item.id); setError(''); setNotice(''); }}>
+            <button key={item.id} type="button" className={`cabinet-nav-item ${activeView === item.id ? 'selected' : ''}`} onClick={() => { setActiveView(item.id); setError(''); setNotice(''); }}>
               <span className="nav-icon">{item.icon}</span>{item.label}
               {item.id === 'campaigns' && orders.length > 0 && <span className="nav-count">{orders.length}</span>}
             </button>
@@ -260,7 +260,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
               <div className="card-heading"><div><h2>Campaign payments</h2><p>Order totals and current payment state</p></div><strong className="payment-total">{moneyLabel(totalSpend, orders[0]?.currency || 'USD')}</strong></div>
               {!orders.length && !loading ? <div className="cabinet-empty"><h3>No payments yet</h3><p>Payment records will appear after you submit a campaign.</p></div> : (
                 <div className="campaign-table-wrap"><table className="campaign-table"><thead><tr><th>Campaign</th><th>Order amount</th><th>Payment status</th><th>Created</th></tr></thead><tbody>
-                  {orders.map((order) => <tr key={order.id}><td><div className="campaign-name">{order.title}</div><div className="campaign-sub">Order {order.id.slice(0, 8)}</div></td><td>{moneyLabel(order.priceMinor, order.currency)}</td><td><span className={\`campaign-status \${order.paymentStatus === 'confirmed' ? 'is-active' : 'is-pending'}\`}>{order.paymentStatus.replaceAll('_', ' ')}</span></td><td>{new Date(order.createdAt).toLocaleDateString()}</td></tr>)}
+                  {orders.map((order) => <tr key={order.id}><td><div className="campaign-name">{order.title}</div><div className="campaign-sub">Order {order.id.slice(0, 8)}</div></td><td>{moneyLabel(order.priceMinor, order.currency)}</td><td><span className={`campaign-status ${order.paymentStatus === 'confirmed' ? 'is-active' : 'is-pending'}`}>{order.paymentStatus.replaceAll('_', ' ')}</span></td><td>{new Date(order.createdAt).toLocaleDateString()}</td></tr>)}
                 </tbody></table></div>
               )}
               <p className="payment-disclaimer">Payments are not processed inside this cabinet yet. An order remains inactive until the Altynka transfer is verified on-chain.</p>

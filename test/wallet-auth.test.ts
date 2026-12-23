@@ -7,6 +7,7 @@ import {
   buildChallengeMessage,
   pubkeyToAddress,
   verifyWalletChallengeSignature,
+  moderatorWalletAllowed,
 } from '../server/paidvidz.js';
 
 const privateKey = Uint8Array.from(Buffer.from('0000000000000000000000000000000000000000000000000000000000000001', 'hex'));
@@ -74,4 +75,16 @@ testCase('supports a separately registered chain verifier without changing ZeroC
   assert.equal(verifyWalletChallengeWithAdapter(
     'UnknownChain', message, 'proof', 'key', challenge.address, 'devnet',
   ), false);
+});
+
+
+testCase('grants moderation only to an exact chain, network and wallet allowlist entry', () => {
+  const operator = { address, chain: 'ZeroChain', network: 'mainnet' };
+  assert.equal(moderatorWalletAllowed(operator, `ZeroChain:mainnet:${address}`), true);
+  assert.equal(moderatorWalletAllowed(operator, `ZeroChain:testnet:${address}`), false);
+  assert.equal(moderatorWalletAllowed(operator, `Solana:mainnet:${address}`), false);
+  assert.equal(moderatorWalletAllowed(operator, `ZeroChain:mainnet:${address.slice(0, -1)}x`), false);
+  assert.equal(moderatorWalletAllowed(operator, `ZeroChain:mainnet:${address.toLowerCase()}`), address === address.toLowerCase());
+  assert.equal(moderatorWalletAllowed(operator, `Other:mainnet:${address},ZeroChain:mainnet:${address}`), true);
+  assert.equal(moderatorWalletAllowed(operator, 'ZeroChain:mainnet:another-wallet'), false);
 });

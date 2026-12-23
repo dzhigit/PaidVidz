@@ -619,3 +619,12 @@ button:disabled {
 .landing-footer { display:flex; justify-content:space-between; gap:12px; padding:24px 0 32px; border-top:1px solid rgba(255,255,255,.07); color:#5e6d7e; font-size:9px; letter-spacing:.12em; text-transform:uppercase; }
 @media(max-width:800px) { .hero { grid-template-columns:1fr; gap:25px; }.hero-visual { min-height:330px; }.hero-copy { max-width:680px; }.chip-top { right:0; }.chip-bottom { left:0; }.steps-grid { grid-template-columns:1fr; }.landing-main { padding-top:48px; } }
 @media(max-width:520px) { .landing { width:calc(100% - 32px); }.landing-nav { height:70px; }.landing-network { font-size:8px; }.hero h1 { font-size:56px; }.hero-description { font-size:14px; }.hero-visual { min-height:290px; }.video-card { width:88%; }.float-chip { padding:9px 11px; }.chip-top { top:30px; }.chip-bottom { bottom:24px; }.landing-footer { flex-direction:column; } }
+
+.order-video-link {
+  display: inline-flex;
+  margin-top: 12px;
+  color: #a9c7e8;
+  font-size: 12px;
+  text-decoration: none;
+}
+.order-video-link:hover { color: #fff; text-decoration: underline; }

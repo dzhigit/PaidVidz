@@ -67,13 +67,13 @@ async function ensureSchema(db: DatabaseClient): Promise<void> {
         ON paidvidz_order_events (order_id, created_at DESC)`);
       // Upgrade tables created by the original ZeroChain-only implementation.
       const columns = await db.execute('PRAGMA table_info(paidvidz_auth_challenges)');
-      if (!columns.rows.some((row) => String((row as Record<string, unknown>).name) === 'chain')) {
+      if (!columns.rows.some((row: unknown) => String((row as Record<string, unknown>).name) === 'chain')) {
         try {
           await db.execute("ALTER TABLE paidvidz_auth_challenges ADD COLUMN chain TEXT NOT NULL DEFAULT 'ZeroChain'");
         } catch (error) {
           // Another serverless instance may have applied the same migration concurrently.
           const refreshed = await db.execute('PRAGMA table_info(paidvidz_auth_challenges)');
-          if (!refreshed.rows.some((row) => String((row as Record<string, unknown>).name) === 'chain')) {
+          if (!refreshed.rows.some((row: unknown) => String((row as Record<string, unknown>).name) === 'chain')) {
             throw error;
           }
         }
@@ -449,7 +449,7 @@ paidVidzAuthRouter.post('/verify', async (req, res) => {
 
   const nonceHash = createHash('sha256').update(nonce).digest('hex');
   const now = Date.now();
-  let tx: Awaited<ReturnType<DatabaseClient['transaction']>> | null = null;
+  let tx: Awaited<ReturnType<DatabaseDatabaseClient['transaction']>> | null = null;
   try {
     tx = await db.transaction('write');
     const stored = await tx.execute({
@@ -537,7 +537,7 @@ paidVidzRouter.get('/moderation/queue', async (req, res) => {
         ORDER BY o.created_at ASC LIMIT 100`,
     });
     return res.json({
-      campaigns: result.rows.map((row) => {
+      campaigns: result.rows.map((row: unknown) => {
         const item = row as Record<string, unknown>;
         return {
           orderId: String(item.id),
@@ -578,7 +578,7 @@ paidVidzRouter.post('/moderation/orders/:orderId/review', async (req, res) => {
   const db = getDatabase();
   if (!db) return res.status(503).json({ error: 'shared_turso_not_configured' });
 
-  let tx: Awaited<ReturnType<Client['transaction']>> | null = null;
+  let tx: Awaited<ReturnType<DatabaseClient['transaction']>> | null = null;
   try {
     await ensureSchema(db);
     tx = await db.transaction('write');
@@ -671,7 +671,7 @@ paidVidzRouter.get('/orders/:orderId', async (req, res) => {
     });
     return res.json({
       order: orderDto(result.rows[0] as Record<string, unknown>),
-      events: events.rows.map((row) => {
+      events: events.rows.map((row: unknown) => {
         const event = row as Record<string, unknown>;
         let details: Record<string, unknown> = {};
         if (typeof event.details_json === 'string') {
@@ -714,7 +714,7 @@ paidVidzRouter.get('/orders', async (req, res) => {
         ORDER BY o.created_at DESC LIMIT 100`,
       args: [session.address],
     });
-    return res.json({ orders: result.rows.map((row) => orderDto(row as Record<string, unknown>)) });
+    return res.json({ orders: result.rows.map((row: unknown) => orderDto(row as Record<string, unknown>)) });
   } catch (error) {
     console.error('[paidvidz orders] failed:', error);
     return res.status(503).json({ error: 'shared_ads_storage_unavailable' });
@@ -750,7 +750,7 @@ paidVidzRouter.post('/orders', async (req, res) => {
   const now = Date.now();
   const videoRecordId = randomBytes(16).toString('hex');
   const orderId = randomBytes(16).toString('hex');
-  let tx: Awaited<ReturnType<Client['transaction']>> | null = null;
+  let tx: Awaited<ReturnType<DatabaseClient['transaction']>> | null = null;
   try {
     await ensureSchema(db);
     tx = await db.transaction('write');

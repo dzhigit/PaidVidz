@@ -52,7 +52,15 @@ async function ensureSchema(db: Client): Promise<void> {
       // Upgrade tables created by the original ZeroChain-only implementation.
       const columns = await db.execute('PRAGMA table_info(paidvidz_auth_challenges)');
       if (!columns.rows.some((row) => String((row as Record<string, unknown>).name) === 'chain')) {
-        await db.execute("ALTER TABLE paidvidz_auth_challenges ADD COLUMN chain TEXT NOT NULL DEFAULT 'ZeroChain'");
+        try {
+          await db.execute("ALTER TABLE paidvidz_auth_challenges ADD COLUMN chain TEXT NOT NULL DEFAULT 'ZeroChain'");
+        } catch (error) {
+          // Another serverless instance may have applied the same migration concurrently.
+          const refreshed = await db.execute('PRAGMA table_info(paidvidz_auth_challenges)');
+          if (!refreshed.rows.some((row) => String((row as Record<string, unknown>).name) === 'chain')) {
+            throw error;
+          }
+        }
       }
     })().catch((error) => {
       schemaReady = null;

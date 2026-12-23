@@ -1,37 +1,49 @@
 # PaidVidz integration status
 
-PaidVidz creates advertiser orders in the same Turso tables consumed by ZeroMiner's Subway Runner ad feed:
+PaidVidz writes advertiser orders into the same Turso tables consumed by ZeroMiner's Subway Runner ad feed:
 
 - `ad_videos`
 - `ad_orders`
 - `ad_order_details`
 
-New submissions are deliberately stored as `ad_videos.status = pending_review` and
-`ad_orders.status = pending_payment`. Subway Runner only serves rows where both the
-video and order are `active`, so an unreviewed or unpaid campaign cannot go live.
+New submissions are stored as `ad_videos.status = pending_review` and
+`ad_orders.status = pending_payment`. Subway Runner must only serve rows where
+both the video and order are `active`.
+
+## Authentication implemented
+
+The wallet login uses **Challenge–Response Authentication**:
+
+1. PaidVidz requests a public ZeroChain session using Bridge v1 `getSession`.
+2. The user explicitly approves the connection in AltynZ Wallet.
+3. PaidVidz calls `POST /api/auth/challenge`; the server generates a 32-byte random nonce, stores only its SHA-256 hash, and returns a five-minute challenge.
+4. The wallet validates the exact origin, opener window, wallet address, network and expiry. It shows a separate confirmation and signs the canonical `ALTYNZ_WALLET_AUTH/v1` message.
+5. PaidVidz calls `POST /api/auth/verify`; the server verifies the secp256k1 signature and public-key-derived address, atomically marks the nonce consumed, and issues a 12-hour HttpOnly/Secure/SameSite=Lax cookie.
+
+The server never trusts a browser-supplied address as proof of identity. Private keys remain inside the wallet. The signature is for login only; it does not build or broadcast a transaction.
 
 ## Required environment
 
-Configure PaidVidz and ZeroMiner against the same Turso database:
+- `TURSO_URL` and `TURSO_AUTH_TOKEN`: same shared database used by ZeroMiner.
+- `PAIDVIDZ_SESSION_SECRET`: random secret of at least 32 characters.
+- `PAIDVIDZ_APP_ORIGIN`: exact HTTPS origin, currently `https://paid-vidz.vercel.app`.
+- `PAIDVIDZ_PRICE_PER_1000_IMPRESSIONS_USD_CENTS=100`: $1.00 per 1,000 impressions.
+- `PAIDVIDZ_PAYMENT_CURRENCY=USD`.
 
-- `TURSO_URL`
-- `TURSO_AUTH_TOKEN`
-- `PAIDVIDZ_PRICE_PER_1000_IMPRESSIONS_USD_CENTS`: server-side list price in USD cents per 1,000 impressions; set to `100` for $1.00.
-- `PAIDVIDZ_PAYMENT_CURRENCY`: currently `USD` for the displayed order quote. The Altynka token amount must be calculated from a trusted exchange rate when on-chain settlement is implemented.
+There is no local file database or seeded demo data. Missing shared Turso credentials or session secret causes the relevant routes to fail closed.
 
-The server calculates the order total proportionally. At the initial rate of $1.00 per 1,000 impressions, 2,500 impressions cost $2.50 and 10,000 cost $10.00. The browser cannot set the price. The API rejects new orders until the pricing variables are configured.
+## Campaign and payment lifecycle
 
-## Important launch blockers
+- Order creation is authenticated by the server-issued session cookie.
+- The advertiser address is taken from the verified server session, never from the request body.
+- The server calculates the price; the browser cannot set it.
+- Orders stay `pending_review` and `pending_payment`.
+- The demo payment endpoint and demo database have been removed.
+- No campaign is activated based on a browser-supplied transaction hash or confirmation count.
 
-1. The current wallet Bridge returns a client-side wallet session. The advertiser API
-   currently uses the address supplied by that client to associate pending orders. This
-   is not a server-verifiable login and must not be treated as authentication for payment
-   settlement or account-sensitive actions.
-2. On-chain Altynka payment verification is not implemented here. Do not activate orders
-   based on a transaction hash or confirmation count supplied by the browser.
-3. Video moderation and refund handling are operational requirements before campaigns
-   can be activated.
-4. The wallet must explicitly open the PaidVidz origin and allow its Bridge messages.
-   The trusted-domain registry was deferred to the Bridge SDK issue.
+## Remaining launch blockers
 
-The demo payment endpoint now returns HTTP 410 and cannot activate campaigns.
+1. Implement on-chain Altynka settlement verification: correct network, token, sender, recipient, exact amount and required confirmations.
+2. Add moderation, refunds and admin campaign activation.
+3. Add rate limiting and monitoring for challenge issuance.
+4. Publish `@altynz/bridge@0.2.0` after SDK review; the current PaidVidz branch speaks the same Bridge v1 message contract directly until that version is available.

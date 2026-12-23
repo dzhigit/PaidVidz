@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createClient, type Client } from '@libsql/client';
+import { paidVidzRouter } from './server/paidvidz.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dataDir = path.join(__dirname, 'data');
@@ -202,6 +203,7 @@ for (const payment of seedPayments) {
 
 const app = express();
 app.use(express.json({ limit: '256kb' }));
+app.use('/api/advertiser', paidVidzRouter);
 
 const countries = ['ALL', 'US', 'GB', 'DE', 'FR', 'RU', 'TR', 'KZ', 'UA'];
 const genders = [

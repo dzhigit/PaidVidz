@@ -277,6 +277,20 @@ export default function App() {
     network: WalletSession['network'];
   } | null>(null);
 
+  useEffect(() => {
+    let active = true;
+    void api<{ authenticated: boolean; address: string; network: WalletSession['network'] }>('/api/advertiser/auth/session')
+      .then((data) => {
+        if (active && data.authenticated) {
+          setSession({ address: data.address, network: data.network, chain: 'ZeroChain' });
+        }
+      })
+      .catch(() => {
+        // No existing advertiser session; the user can sign in from the wallet.
+      });
+    return () => { active = false; };
+  }, []);
+
   async function requestWalletChallenge(walletSession: WalletSession) {
     try {
       const challenge = await api<{ challengeId: string; challenge: string }>('/api/advertiser/auth/challenge', {

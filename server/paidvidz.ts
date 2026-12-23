@@ -37,16 +37,24 @@ function getDatabase(): Client | null {
 
 async function ensureSchema(db: Client): Promise<void> {
   if (!schemaReady) {
-    schemaReady = db.execute(`CREATE TABLE IF NOT EXISTS paidvidz_auth_challenges (
-      nonce_hash TEXT PRIMARY KEY,
-      address TEXT NOT NULL,
-      network TEXT NOT NULL,
-      audience TEXT NOT NULL,
-      origin TEXT NOT NULL,
-      issued_at INTEGER NOT NULL,
-      expires_at INTEGER NOT NULL,
-      consumed_at INTEGER
-    )`).then(() => undefined).catch((error) => {
+    schemaReady = (async () => {
+      await db.execute(`CREATE TABLE IF NOT EXISTS paidvidz_auth_challenges (
+        nonce_hash TEXT PRIMARY KEY,
+        address TEXT NOT NULL,
+        chain TEXT NOT NULL DEFAULT 'ZeroChain',
+        network TEXT NOT NULL,
+        audience TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        issued_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        consumed_at INTEGER
+      )`);
+      // Upgrade tables created by the original ZeroChain-only implementation.
+      const columns = await db.execute('PRAGMA table_info(paidvidz_auth_challenges)');
+      if (!columns.rows.some((row) => String((row as Record<string, unknown>).name) === 'chain')) {
+        await db.execute("ALTER TABLE paidvidz_auth_challenges ADD COLUMN chain TEXT NOT NULL DEFAULT 'ZeroChain'");
+      }
+    })().catch((error) => {
       schemaReady = null;
       throw error;
     });
@@ -97,8 +105,8 @@ export function pubkeyToAddress(pubkey: Uint8Array, network: 'mainnet' | 'testne
 export function buildChallengeMessage(challenge: {
   audience: string;
   origin: string;
-  chain: 'ZeroChain';
-  network: 'mainnet' | 'testnet';
+  chain: string;
+  network: string;
   address: string;
   nonce: string;
   issuedAt: number;
@@ -135,6 +143,53 @@ export function verifyWalletChallengeSignature(
   }
 }
 
+export interface WalletAuthChainAdapter {
+  chain: string;
+  supportsNetwork: (network: string) => boolean;
+  isValidAddress: (address: string, network: string) => boolean;
+  verifySignature: (message: string, signature: string, publicKey: string, address: string, network: string) => boolean;
+}
+
+const walletAuthAdapters = new Map<string, WalletAuthChainAdapter>();
+
+const zeroChainAuthAdapter: WalletAuthChainAdapter = {
+  chain: 'ZeroChain',
+  supportsNetwork: (network) => network === 'mainnet' || network === 'testnet',
+  isValidAddress: (address, network) => address.length === 35
+    && (network === 'mainnet' || network === 'testnet'),
+  verifySignature: (message, signature, publicKey, address, network) =>
+    (network === 'mainnet' || network === 'testnet')
+      && verifyWalletChallengeSignature(message, signature, publicKey, address, network),
+};
+
+walletAuthAdapters.set(zeroChainAuthAdapter.chain, zeroChainAuthAdapter);
+
+/** Register a chain verifier without changing the ZeroChain authentication path. */
+export function registerWalletAuthChainAdapter(adapter: WalletAuthChainAdapter): void {
+  if (!/^[A-Za-z][A-Za-z0-9._:-]{0,63}$/.test(adapter.chain) || adapter.chain === 'ZeroChain') {
+    throw new Error('invalid_or_reserved_auth_chain');
+  }
+  if (walletAuthAdapters.has(adapter.chain)) throw new Error('wallet_auth_adapter_already_registered');
+  walletAuthAdapters.set(adapter.chain, adapter);
+}
+
+export function verifyWalletChallengeWithAdapter(
+  chain: string,
+  message: string,
+  signature: string,
+  publicKey: string,
+  address: string,
+  network: string,
+): boolean {
+  const adapter = walletAuthAdapters.get(chain);
+  if (!adapter || !adapter.supportsNetwork(network) || !adapter.isValidAddress(address, network)) return false;
+  try {
+    return adapter.verifySignature(message, signature, publicKey, address, network);
+  } catch {
+    return false;
+  }
+}
+
 function parseCookie(req: Request, name: string): string | null {
   const header = req.headers.cookie || '';
   for (const part of header.split(';')) {
@@ -151,18 +206,19 @@ function parseCookie(req: Request, name: string): string | null {
   return null;
 }
 
-type AuthSession = { address: string; network: 'mainnet' | 'testnet'; exp: number };
+type AuthSession = { address: string; chain: string; network: string; exp: number };
 
 function sessionSecret(): string | null {
   const secret = process.env.PAIDVIDZ_SESSION_SECRET;
   return secret && secret.length >= 32 ? secret : null;
 }
 
-function createSessionToken(address: string, network: 'mainnet' | 'testnet', now: number): string {
+function createSessionToken(address: string, chain: string, network: string, now: number): string {
   const secret = sessionSecret();
   if (!secret) throw new Error('session_secret_not_configured');
   const payload = Buffer.from(JSON.stringify({
     address,
+    chain,
     network,
     iat: now,
     exp: now + SESSION_TTL_SECONDS * 1000,
@@ -187,10 +243,13 @@ function readSession(req: Request): AuthSession | null {
   if (received.length !== expected.length || !timingSafeEqual(received, expected)) return null;
   try {
     const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Record<string, unknown>;
-    if (typeof decoded.address !== 'string' || decoded.address.length !== 35
-      || (decoded.network !== 'mainnet' && decoded.network !== 'testnet')
+    const chain = typeof decoded.chain === 'string' ? decoded.chain : 'ZeroChain';
+    const network = typeof decoded.network === 'string' ? decoded.network : '';
+    const adapter = walletAuthAdapters.get(chain);
+    if (typeof decoded.address !== 'string' || !adapter
+      || !adapter.supportsNetwork(network) || !adapter.isValidAddress(decoded.address, network)
       || typeof decoded.exp !== 'number' || decoded.exp <= Date.now()) return null;
-    return { address: decoded.address, network: decoded.network, exp: decoded.exp };
+    return { address: decoded.address, chain, network, exp: decoded.exp };
   } catch {
     return null;
   }
@@ -258,9 +317,12 @@ paidVidzAuthRouter.post('/challenge', async (req, res) => {
   if (!db) return res.status(503).json({ error: 'shared_turso_not_configured' });
   if (!sessionSecret()) return res.status(503).json({ error: 'session_secret_not_configured' });
 
-  const address = clean(req.body?.address, 128);
-  const network = req.body?.network;
-  if (address.length !== 35 || (network !== 'mainnet' && network !== 'testnet') || req.body?.chain !== 'ZeroChain') {
+  const address = clean(req.body?.address, 256);
+  const chain = clean(req.body?.chain, 64) || 'ZeroChain';
+  const network = clean(req.body?.network, 64);
+  const adapter = walletAuthAdapters.get(chain);
+  if (!adapter) return res.status(400).json({ error: 'unsupported_wallet_chain' });
+  if (!adapter.supportsNetwork(network) || !adapter.isValidAddress(address, network)) {
     return res.status(400).json({ error: 'invalid_wallet_session' });
   }
 
@@ -271,7 +333,7 @@ paidVidzAuthRouter.post('/challenge', async (req, res) => {
   const challengeBase = {
     audience: 'PaidVidz',
     origin: APP_ORIGIN,
-    chain: 'ZeroChain' as const,
+    chain,
     network,
     address,
     nonce,
@@ -284,9 +346,9 @@ paidVidzAuthRouter.post('/challenge', async (req, res) => {
     await ensureSchema(db);
     await db.execute({
       sql: `INSERT INTO paidvidz_auth_challenges
-        (nonce_hash, address, network, audience, origin, issued_at, expires_at, consumed_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
-      args: [nonceHash, address, network, challenge.audience, challenge.origin, now, expiresAt],
+        (nonce_hash, address, chain, network, audience, origin, issued_at, expires_at, consumed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      args: [nonceHash, address, chain, network, challenge.audience, challenge.origin, now, expiresAt],
     });
     return res.status(201).json({ challenge });
   } catch (error) {
@@ -304,32 +366,33 @@ paidVidzAuthRouter.post('/verify', async (req, res) => {
   const body = req.body;
   if (!isRecord(body) || !isRecord(body.challenge)) return res.status(400).json({ error: 'invalid_verification_payload' });
   const challenge = body.challenge;
-  const address = clean(challenge.address, 128);
-  const network = challenge.network;
+  const address = clean(challenge.address, 256);
+  const chain = clean(challenge.chain, 64) || 'ZeroChain';
+  const network = clean(challenge.network, 64);
+  const adapter = walletAuthAdapters.get(chain);
   const audience = clean(challenge.audience, 64);
   const origin = clean(challenge.origin, 256);
   const nonce = clean(challenge.nonce, 128);
   const issuedAt = Number(challenge.issuedAt);
   const expiresAt = Number(challenge.expiresAt);
-  const signature = clean(body.signature, 256);
-  const pubkeyHex = clean(body.pubkey, 160);
+  const signature = clean(body.signature, 2048);
+  const publicKey = clean(body.publicKey ?? body.pubkey, 1024);
 
-  if (address.length !== 35 || (network !== 'mainnet' && network !== 'testnet')
-    || audience !== 'PaidVidz' || origin !== APP_ORIGIN || challenge.chain !== 'ZeroChain'
+  if (!adapter || !adapter.supportsNetwork(network) || !adapter.isValidAddress(address, network)
+    || audience !== 'PaidVidz' || origin !== APP_ORIGIN
     || !/^[A-Za-z0-9_-]{43}$/.test(nonce)
     || typeof challenge.issuedAt !== 'number' || typeof challenge.expiresAt !== 'number'
     || !Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt)
     || expiresAt <= Date.now() || issuedAt > Date.now() + CLOCK_SKEW_MS
     || expiresAt <= issuedAt || expiresAt - issuedAt > CHALLENGE_TTL_MS
-    || !/^[0-9a-f]{128}$/i.test(signature)
-    || !/^(?:[0-9a-f]{66}|[0-9a-f]{130})$/i.test(pubkeyHex)) {
+    || !signature || !publicKey) {
     return res.status(400).json({ error: 'invalid_or_expired_challenge' });
   }
 
   const canonical = buildChallengeMessage({
     audience,
     origin,
-    chain: 'ZeroChain',
+    chain,
     network,
     address,
     nonce,
@@ -338,7 +401,7 @@ paidVidzAuthRouter.post('/verify', async (req, res) => {
   });
   if (challenge.message !== canonical) return res.status(400).json({ error: 'challenge_message_mismatch' });
 
-  if (!verifyWalletChallengeSignature(canonical, signature, pubkeyHex, address, network)) {
+  if (!verifyWalletChallengeWithAdapter(chain, canonical, signature, publicKey, address, network)) {
     return res.status(403).json({ error: 'invalid_wallet_signature_or_address' });
   }
 
@@ -348,7 +411,7 @@ paidVidzAuthRouter.post('/verify', async (req, res) => {
   try {
     tx = await db.transaction('write');
     const stored = await tx.execute({
-      sql: `SELECT address, network, audience, origin, issued_at, expires_at, consumed_at
+      sql: `SELECT address, chain, network, audience, origin, issued_at, expires_at, consumed_at
         FROM paidvidz_auth_challenges WHERE nonce_hash = ? LIMIT 1`,
       args: [nonceHash],
     });
@@ -359,6 +422,7 @@ paidVidzAuthRouter.post('/verify', async (req, res) => {
     const row = stored.rows[0] as Record<string, unknown>;
     if (row.consumed_at !== null
       || String(row.address) !== address
+      || String(row.chain ?? 'ZeroChain') !== chain
       || String(row.network) !== network
       || String(row.audience) !== audience
       || String(row.origin) !== origin
@@ -386,9 +450,9 @@ paidVidzAuthRouter.post('/verify', async (req, res) => {
   }
 
   try {
-    const token = createSessionToken(address, network, now);
+    const token = createSessionToken(address, chain, network, now);
     setSessionCookie(res, token);
-    return res.json({ session: { address, network, chain: 'ZeroChain' } });
+    return res.json({ session: { address, network, chain } });
   } catch (error) {
     console.error('[paidvidz auth session] failed:', error);
     return res.status(503).json({ error: 'session_secret_not_configured' });
@@ -397,7 +461,7 @@ paidVidzAuthRouter.post('/verify', async (req, res) => {
 
 paidVidzAuthRouter.get('/session', (req, res) => {
   const session = readSession(req);
-  return res.json({ session: session ? { address: session.address, network: session.network, chain: 'ZeroChain' } : null });
+  return res.json({ session: session ? { address: session.address, network: session.network, chain: session.chain } : null });
 });
 
 paidVidzAuthRouter.post('/logout', (req, res) => {

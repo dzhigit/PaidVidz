@@ -193,7 +193,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
       const data = await api<{ campaign: Campaign }>('/api/campaigns', {
         method: 'POST',
         body: JSON.stringify({
-          advertiserId,
+          advertiserId: advertiserAddress,
           title,
           videoId,
           targetCountry,

@@ -109,7 +109,7 @@ paidVidzRouter.post('/auth/challenge', async (req, res) => {
     `Nonce: ${nonce}`,
     `Issued At: ${new Date(now).toISOString()}`,
     `Expires At: ${new Date(expiresAt).toISOString()}`,
-  ].join('\\n');
+  ].join('\n');
 
   try {
     await ensureAuthTable();

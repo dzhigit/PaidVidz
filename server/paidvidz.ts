@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { Router } from 'express';
+import { Router, type Request } from 'express';
+import { createChallengeNonce, createWalletSessionToken, readWalletSessionToken, verifyWalletChallengeProof, type WalletNetwork } from './walletAuth.js';
 import { createClient } from '@libsql/client';
 
 export const paidVidzRouter = Router();
 
+const tursoUrl = process.env.TURSO_URL;
+if (!tursoUrl) throw new Error('TURSO_URL is required for the shared PaidVidz advertiser database.');
+
 const db = createClient({
-  url: process.env.TURSO_URL ?? 'file:./data/ads-demo.db',
+  url: tursoUrl,
   authToken: process.env.TURSO_AUTH_TOKEN || undefined,
 });
 
@@ -15,6 +19,182 @@ const IMPRESSION_PLANS = new Set([1000, 2500, 5000, 10000]);
 function clean(value: unknown, max = 500): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
 }
+
+
+const AUTH_COOKIE = 'paidvidz_session';
+const AUTH_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+let authTableReady: Promise<void> | null = null;
+
+function ensureAuthTable(): Promise<void> {
+  if (!authTableReady) {
+    authTableReady = db.execute(`CREATE TABLE IF NOT EXISTS paidvidz_auth_challenges (
+      id TEXT PRIMARY KEY,
+      challenge TEXT NOT NULL,
+      address TEXT NOT NULL,
+      network TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      consumed_at INTEGER,
+      created_at INTEGER NOT NULL
+    )`).then(() => undefined);
+  }
+  return authTableReady;
+}
+
+function appOrigin(): string {
+  return clean(process.env.PAIDVIDZ_APP_ORIGIN, 256) || 'https://paid-vidz.vercel.app';
+}
+
+function sessionSecret(): string {
+  return process.env.PAIDVIDZ_SESSION_SECRET || '';
+}
+
+function requestSession(req: Request) {
+  const cookieHeader = req.headers.cookie || '';
+  const cookie = cookieHeader.split(';').map((part) => part.trim())
+    .find((part) => part.startsWith(AUTH_COOKIE + '='));
+  if (!cookie) return null;
+  const token = cookie.slice(AUTH_COOKIE.length + 1);
+  try {
+    return readWalletSessionToken(decodeURIComponent(token), sessionSecret());
+  } catch {
+    return null;
+  }
+}
+
+function setSessionCookie(res: import('express').Response, token: string | null): void {
+  if (!token) {
+    res.setHeader('Set-Cookie', `${AUTH_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`);
+    return;
+  }
+  res.setHeader('Set-Cookie', `${AUTH_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=43200`);
+}
+
+function expectedAddressPrefix(network: WalletNetwork): number | null {
+  const raw = network === 'mainnet'
+    ? process.env.ZEROCHAIN_MAINNET_PUBKEY_HASH_PREFIX
+    : process.env.ZEROCHAIN_TESTNET_PUBKEY_HASH_PREFIX;
+  if (!raw || !/^(?:0x)?[0-9a-fA-F]{1,4}$/.test(raw.trim())) return null;
+  return Number.parseInt(raw.trim().replace(/^0x/i, ''), 16);
+}
+
+function requestHasAllowedOrigin(req: Request): boolean {
+  return req.get('origin') === appOrigin();
+}
+
+// One-time server challenge for Challenge–Response Authentication.
+paidVidzRouter.post('/auth/challenge', async (req, res) => {
+  if (!requestHasAllowedOrigin(req)) return res.status(403).json({ error: 'origin_not_allowed' });
+  const address = clean(req.body?.address, 128);
+  const network = clean(req.body?.network, 16) as WalletNetwork;
+  const configuredNetwork = process.env.ZEROCHAIN_NETWORK === 'testnet' ? 'testnet' : 'mainnet';
+  if (!address || address.length !== 35 || !/^[A-Za-z0-9]+$/.test(address)) {
+    return res.status(400).json({ error: 'invalid_wallet_address' });
+  }
+  if (network !== configuredNetwork) return res.status(400).json({ error: 'wallet_network_mismatch' });
+  if (sessionSecret().length < 32 || expectedAddressPrefix(network) === null) {
+    return res.status(503).json({ error: 'wallet_auth_not_configured' });
+  }
+
+  const now = Date.now();
+  const id = randomUUID();
+  const nonce = createChallengeNonce();
+  const expiresAt = now + AUTH_CHALLENGE_TTL_MS;
+  const challenge = [
+    'AltynZ Wallet Authentication',
+    'Purpose: Sign in to the PaidVidz advertiser cabinet',
+    `Origin: ${appOrigin()}`,
+    `Address: ${address}`,
+    'Chain: ZeroChain',
+    `Network: ${network}`,
+    `Nonce: ${nonce}`,
+    `Issued At: ${new Date(now).toISOString()}`,
+    `Expires At: ${new Date(expiresAt).toISOString()}`,
+  ].join('\n');
+
+  try {
+    await ensureAuthTable();
+    await db.execute({
+      sql: `DELETE FROM paidvidz_auth_challenges WHERE expires_at < ? OR consumed_at < ?`,
+      args: [now, now - 24 * 60 * 60 * 1000],
+    });
+    await db.execute({
+      sql: `INSERT INTO paidvidz_auth_challenges
+        (id, challenge, address, network, expires_at, consumed_at, created_at)
+        VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+      args: [id, challenge, address, network, expiresAt, now],
+    });
+    return res.status(201).json({ challengeId: id, challenge, expiresAt });
+  } catch (error) {
+    console.error('[paidvidz auth challenge] failed:', error);
+    return res.status(503).json({ error: 'wallet_auth_storage_unavailable' });
+  }
+});
+
+paidVidzRouter.post('/auth/verify', async (req, res) => {
+  if (!requestHasAllowedOrigin(req)) return res.status(403).json({ error: 'origin_not_allowed' });
+  const challengeId = clean(req.body?.challengeId, 64);
+  const address = clean(req.body?.address, 128);
+  const publicKey = clean(req.body?.publicKey, 128);
+  const signature = clean(req.body?.signature, 256);
+  if (!challengeId || !address || !publicKey || !signature) {
+    return res.status(400).json({ error: 'wallet_proof_required' });
+  }
+
+  try {
+    await ensureAuthTable();
+    const result = await db.execute({
+      sql: `SELECT challenge, address, network, expires_at, consumed_at
+        FROM paidvidz_auth_challenges WHERE id = ? LIMIT 1`,
+      args: [challengeId],
+    });
+    if (!result.rows.length) return res.status(401).json({ error: 'challenge_not_found' });
+    const row = result.rows[0] as Record<string, unknown>;
+    const challenge = String(row.challenge);
+    const expectedAddress = String(row.address);
+    const network = String(row.network) as WalletNetwork;
+    const expiresAt = Number(row.expires_at);
+    const now = Date.now();
+    if (row.consumed_at !== null || !Number.isFinite(expiresAt) || expiresAt <= now) {
+      return res.status(401).json({ error: 'challenge_expired_or_used' });
+    }
+    if (address !== expectedAddress) return res.status(401).json({ error: 'wallet_address_mismatch' });
+    const prefix = expectedAddressPrefix(network);
+    if (prefix === null) return res.status(503).json({ error: 'wallet_auth_not_configured' });
+
+    const valid = verifyWalletChallengeProof({
+      challenge, address, network, publicKeyHex: publicKey, signatureHex: signature,
+      expectedPubKeyHashPrefix: prefix,
+    });
+    if (!valid) return res.status(401).json({ error: 'wallet_signature_invalid' });
+
+    // Consume the nonce atomically so concurrent/replayed requests cannot create sessions.
+    const consumed = await db.execute({
+      sql: `UPDATE paidvidz_auth_challenges SET consumed_at = ?
+        WHERE id = ? AND consumed_at IS NULL AND expires_at > ?`,
+      args: [now, challengeId, now],
+    });
+    if (Number(consumed.rowsAffected) !== 1) return res.status(401).json({ error: 'challenge_expired_or_used' });
+
+    const token = createWalletSessionToken(address, network, sessionSecret(), now);
+    setSessionCookie(res, token);
+    return res.json({ authenticated: true, address, network, expiresIn: 43200 });
+  } catch (error) {
+    console.error('[paidvidz auth verify] failed:', error);
+    return res.status(503).json({ error: 'wallet_auth_storage_unavailable' });
+  }
+});
+
+paidVidzRouter.get('/auth/session', (req, res) => {
+  const session = requestSession(req);
+  if (!session) return res.status(401).json({ authenticated: false });
+  return res.json({ authenticated: true, address: session.address, network: session.network });
+});
+
+paidVidzRouter.post('/auth/logout', (req, res) => {
+  if (!requestHasAllowedOrigin(req)) return res.status(403).json({ error: 'origin_not_allowed' });
+  setSessionCookie(res, null);
+  return res.json({ authenticated: false });
+});
 
 function youtubeId(value: string): string | null {
   if (VIDEO_ID.test(value)) return value;
@@ -55,12 +235,11 @@ function orderDto(row: Record<string, unknown>) {
   };
 }
 
-// This endpoint accepts a wallet address supplied by the Bridge client.
-// It is intentionally limited to draft/pending orders: production payment
-// settlement must add a server-verifiable wallet session before activation.
+// Order ownership is derived exclusively from the verified HttpOnly wallet session.
 paidVidzRouter.get('/orders', async (req, res) => {
-  const address = clean(req.query.address, 128);
-  if (!address) return res.status(400).json({ error: 'wallet_address_required' });
+  const session = requestSession(req);
+  if (!session) return res.status(401).json({ error: 'wallet_auth_required' });
+  const address = session.address;
   try {
     const result = await db.execute({
       sql: `SELECT v.id AS video_id, v.title, v.video_url, v.provider_video_id,
@@ -82,7 +261,10 @@ paidVidzRouter.get('/orders', async (req, res) => {
 });
 
 paidVidzRouter.post('/orders', async (req, res) => {
-  const address = clean(req.body?.advertiserAddress, 128);
+  if (!requestHasAllowedOrigin(req)) return res.status(403).json({ error: 'origin_not_allowed' });
+  const session = requestSession(req);
+  if (!session) return res.status(401).json({ error: 'wallet_auth_required' });
+  const address = session.address;
   const title = clean(req.body?.title, 80);
   const videoUrl = clean(req.body?.videoUrl, 500);
   const impressions = Number(req.body?.impressions);

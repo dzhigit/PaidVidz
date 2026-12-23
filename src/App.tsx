@@ -22,6 +22,7 @@ type ApiResponse<T> = T & { error?: string; message?: string };
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
+    credentials: 'same-origin',
     headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
   });
   const data = (await response.json().catch(() => null)) as ApiResponse<T> | null;
@@ -58,7 +59,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
     setLoading(true);
     try {
       const data = await api<{ orders: AdvertiserOrder[] }>(
-        `/api/advertiser/orders?address=${encodeURIComponent(advertiserAddress)}`,
+        '/api/advertiser/orders',
       );
       setOrders(data.orders);
     } catch (cause) {
@@ -80,7 +81,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
         ?? `pv-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const result = await api<{ order: AdvertiserOrder; reused: boolean }>('/api/advertiser/orders', {
         method: 'POST',
-        body: JSON.stringify({ advertiserAddress, title, videoUrl, impressions, idempotencyKey }),
+        body: JSON.stringify({ title, videoUrl, impressions, idempotencyKey }),
       });
       setNotice(result.reused ? 'This order was already submitted.' : 'Order submitted. It is now waiting for moderation and payment verification.');
       setTitle('');
@@ -188,6 +189,8 @@ type WalletBridgeResponse = {
   requestId: string;
   ok: boolean;
   session?: WalletSession;
+  method?: 'signChallenge';
+  proof?: { address: string; publicKey: string; signature: string };
   error?: string;
 };
 
@@ -267,6 +270,55 @@ export default function App() {
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState('');
   const [requestId, setRequestId] = useState('');
+  const [requestMethod, setRequestMethod] = useState<'getSession' | 'signChallenge'>('getSession');
+  const [pendingAuth, setPendingAuth] = useState<{
+    challengeId: string;
+    address: string;
+    network: WalletSession['network'];
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void api<{ authenticated: boolean; address: string; network: WalletSession['network'] }>('/api/advertiser/auth/session')
+      .then((data) => {
+        if (active && data.authenticated) {
+          setSession({ address: data.address, network: data.network, chain: 'ZeroChain' });
+        }
+      })
+      .catch(() => {
+        // No existing advertiser session; the user can sign in from the wallet.
+      });
+    return () => { active = false; };
+  }, []);
+
+  async function requestWalletChallenge(walletSession: WalletSession) {
+    try {
+      const challenge = await api<{ challengeId: string; challenge: string }>('/api/advertiser/auth/challenge', {
+        method: 'POST',
+        body: JSON.stringify({ address: walletSession.address, network: walletSession.network }),
+      });
+      if (!window.opener || window.opener.closed) throw new Error('The ZeroMiner wallet window is no longer available.');
+      const id = globalThis.crypto?.randomUUID?.()
+        ?? `paidvidz-sign-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      setPendingAuth({
+        challengeId: challenge.challengeId,
+        address: walletSession.address,
+        network: walletSession.network,
+      });
+      setRequestMethod('signChallenge');
+      setRequestId(id);
+      window.opener.postMessage({
+        type: 'ALTYNZ_WALLET_REQUEST',
+        version: 1,
+        requestId: id,
+        method: 'signChallenge',
+        challenge: challenge.challenge,
+      }, WALLET_ORIGIN);
+    } catch (cause) {
+      setConnecting(false);
+      setError(cause instanceof Error ? cause.message : 'Could not start wallet authentication');
+    }
+  }
 
   useEffect(() => {
     if (!requestId) return;
@@ -274,34 +326,68 @@ export default function App() {
       if (event.source !== window.opener || event.origin !== WALLET_ORIGIN) return;
       const data = event.data;
       if (!data || data.type !== 'ALTYNZ_WALLET_RESPONSE' || data.version !== 1 || data.requestId !== requestId) return;
-      setConnecting(false);
       setRequestId('');
-      if (!data.ok || !data.session?.address || data.session.chain !== 'ZeroChain') {
-        setError(data.error || 'AltynZ wallet did not authorize this session.');
+
+      if (requestMethod === 'getSession') {
+        if (!data.ok || !data.session?.address || data.session.chain !== 'ZeroChain') {
+          setConnecting(false);
+          setError(data.error || 'AltynZ wallet did not authorize this session.');
+          return;
+        }
+        void requestWalletChallenge(data.session);
         return;
       }
-      setSession(data.session);
-      setError('');
+
+      const auth = pendingAuth;
+      if (!data.ok || data.method !== 'signChallenge' || !data.proof || !auth) {
+        setConnecting(false);
+        setPendingAuth(null);
+        setError(data.error || 'Wallet ownership verification was not approved.');
+        return;
+      }
+
+      void api<{ authenticated: boolean }>('/api/advertiser/auth/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          challengeId: auth.challengeId,
+          address: data.proof.address,
+          publicKey: data.proof.publicKey,
+          signature: data.proof.signature,
+        }),
+      }).then(() => {
+        setSession({ address: auth.address, network: auth.network, chain: 'ZeroChain' });
+        setPendingAuth(null);
+        setConnecting(false);
+        setError('');
+      }).catch((cause) => {
+        setPendingAuth(null);
+        setConnecting(false);
+        setError(cause instanceof Error ? cause.message : 'Wallet signature verification failed');
+      });
     };
+
     window.addEventListener('message', handleMessage);
     const timeout = window.setTimeout(() => {
       setConnecting(false);
       setRequestId('');
-      setError('No response from ZeroMiner. Open PaidVidz from your wallet and try again.');
+      setPendingAuth(null);
+      setError('Wallet authentication timed out. Please try again.');
     }, 15000);
     return () => {
       window.removeEventListener('message', handleMessage);
       window.clearTimeout(timeout);
     };
-  }, [requestId]);
+  }, [requestId, requestMethod, pendingAuth]);
 
   function connectWallet() {
     setError('');
+    setPendingAuth(null);
     if (!window.opener || window.opener === window) {
       setError('Please open PaidVidz from the ZeroMiner wallet to connect securely.');
       return;
     }
     const id = globalThis.crypto?.randomUUID?.() ?? `paidvidz-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setRequestMethod('getSession');
     setRequestId(id);
     setConnecting(true);
     window.opener.postMessage({

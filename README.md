@@ -1,68 +1,75 @@
-# Ads Cabinet Demo
+# PaidVidz
 
-React + TypeScript + Express + libSQL/Turso demo for an advertising cabinet and a TV feed.
+PaidVidz is the advertiser cabinet for the ZeroMiner ecosystem. Advertisers connect with AltynZ Wallet, submit YouTube video campaigns, choose an impression package and track order delivery from the shared ZeroMiner ad database.
 
-## Run
+## Local setup
 
 ```bash
 npm install
+cp .env.example .env
+```
+
+Configure the required values in `.env`:
+
+- `TURSO_URL` and `TURSO_AUTH_TOKEN`: the same Turso database used by ZeroMiner.
+- `PAIDVIDZ_SESSION_SECRET`: at least 32 random characters (for example, `openssl rand -hex 32`).
+- `PAIDVIDZ_APP_ORIGIN`: the exact HTTPS origin of this deployment.
+- `PAIDVIDZ_PRICE_PER_1000_IMPRESSIONS_USD_CENTS=100`: $1.00 per 1,000 impressions.
+- `PAIDVIDZ_PAYMENT_CURRENCY=USD`.
+
+There is no local SQLite/demo fallback. Without shared Turso and a session secret, authentication and order creation fail closed.
+
+Run the API and Vite development server:
+
+```bash
 npm run dev
 ```
 
-Open http://localhost:5173.
+Open the Vite URL only for UI work. Wallet signing requires the exact HTTPS origin configured in the wallet host and in `PAIDVIDZ_APP_ORIGIN`.
 
-Production build:
+Production:
 
 ```bash
+npm run typecheck
+npm test
 npm run build
 npm start
 ```
 
-Open http://localhost:3001.
+## Wallet authentication
 
-By default the app uses a local libSQL file at `data/ads-demo.db` and seeds demo viewers,
-videos, three active campaigns, and fake demo payments. For Turso:
+1. PaidVidz requests the public wallet session through AltynZ Bridge v1.
+2. The advertiser explicitly approves the connection in the wallet.
+3. PaidVidz asks its backend for a short-lived, one-time challenge.
+4. The wallet displays a separate sign-in confirmation and signs the canonical `ALTYNZ_WALLET_AUTH/v1` message.
+5. The backend verifies the secp256k1 signature, derives the address from the public key using the configured ZeroChain network prefix, atomically consumes the nonce and issues an HttpOnly, Secure, SameSite=Lax session cookie.
 
-```bash
-export TURSO_URL="libsql://your-database.turso.io"
-export TURSO_AUTH_TOKEN="your-token"
-npm start
-```
+The private key never leaves AltynZ Wallet. Challenge signing is not a transaction and does not incur a network fee. Client-supplied wallet addresses are never used as authentication proof.
 
-`TURSO_URL`/`TURSO_AUTH_TOKEN` are not committed; `.env` is ignored. Without them the app
-starts a local demo database.
+## Campaign lifecycle
 
-## What is implemented
+New submissions write to the shared ZeroMiner tables:
 
-- Advertiser cabinet: create a campaign with a demo video, country targeting, gender targeting,
-  and an impression plan.
-- Demo crypto gate: submit a fake transaction hash, sender, recipient, amount, and confirmations.
-  The server checks the amount against the campaign price and rejects duplicate transaction hashes.
-- Orders show campaign status, payment status, targeting, and served/ordered impressions.
-- TV tab: choose a demo viewer profile, see eligible ads, play a 25-second demo video, and award
-  1 coin per completed unique impression.
-- Unique rule: `impressions` has `UNIQUE (viewer_id, video_id)`. The viewer cannot see the same
-  video twice in this demo. Ads are filtered server-side by country/gender, campaign status, and
-  remaining impressions.
-- Payment/tx data is stored in the `payments` table: token, amount, sender, recipient, tx hash,
-  confirmations, status, and timestamp. The UI shows the transaction data after a demo payment.
+- `ad_videos` → `pending_review`
+- `ad_orders` → `pending_payment`
+- `ad_order_details` → `payment_status = pending`
 
-## Current economics
+Subway Runner only serves approved and active ad rows. The current cabinet does not settle Altynka payments or activate campaigns.
 
-- Price: 0.001 DEMO per impression, so 1,000 impressions = 1 DEMO.
-- Viewer reward: 1 coin per completed impression.
-- The viewer coin is an internal demo balance; it is not converted to DEMO and is not redeemable.
-  This is intentionally a demo, not a token economy.
+## Pricing
 
-## Crypto gate / next production step
+The server calculates price from the configured USD-cent rate. At $1.00 per 1,000 impressions:
 
-This is a simulation, not a real on-chain verifier. Before real money or token integration:
+- 1,000 impressions = $1.00
+- 2,500 impressions = $2.50
+- 5,000 impressions = $5.00
+- 10,000 impressions = $10.00
 
-1. Verify the token contract, decimals, amount, payer, recipient, and required confirmations.
-2. Use a chain indexer or RPC to fetch the transaction; never trust client-only proof.
-3. Make payment creation idempotent by tx hash / payment intent id.
-4. Persist tx data and confirm only after the required confirmations.
-5. Add proper auth for advertisers/viewers (Google/Telegram) and wallet ownership checks.
+The browser cannot set the unit price or total.
 
-The demo intentionally stores the supplied tx fields so that indexer integration can be layered
-on top without changing the cabinet UI.
+## Remaining production work
+
+- Verify Altynka payments on-chain (sender, recipient, token, amount, network and confirmations).
+- Add moderation, refunds and campaign activation controls.
+- Add rate limiting and operational monitoring for public challenge issuance.
+- Publish and integrate `@altynz/bridge@0.2.0` after its SDK PR is reviewed and validated.

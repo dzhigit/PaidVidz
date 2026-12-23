@@ -223,7 +223,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
             <div>
               <div className="page-kicker">ADVERTISER WORKSPACE</div>
               <h1>{activeView === 'overview' ? 'Overview' : activeView === 'campaigns' ? 'Campaigns' : activeView === 'create' ? 'Create campaign' : activeView === 'payments' ? 'Payments' : selectedOrder?.title || 'Campaign details'}</h1>
-              <p>{activeView === 'overview' ? 'Track your video campaigns and audience reach.' : activeView === 'campaigns' ? 'Manage submitted videos and monitor delivery.' : activeView === 'create' ? 'Set up a video placement in the ZeroMiner ecosystem.' : activeView === 'payments' ? 'Review campaign budgets and payment status.' : 'Review campaign status, delivery and activity history.'}</p>
+              <p>{activeView === 'overview' ? 'Track your video campaigns and audience reach.' : activeView === 'campaigns' ? 'Manage submitted videos and monitor delivery.' : activeView === 'create' ? 'Set up a video placement in the AltynZ ecosystem.' : activeView === 'payments' ? 'Review campaign budgets and payment status.' : 'Review campaign status, delivery and activity history.'}</p>
             </div>
             {activeView !== 'create' && <button className="cabinet-button primary" type="button" onClick={() => { setActiveView('create'); setError(''); setNotice(''); }}>＋ New campaign</button>}
           </div>
@@ -245,7 +245,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
                   <CampaignRows items={orders.slice(0, 5)} />
                 </article>
                 <aside className="cabinet-card quick-card">
-                  <div className="card-heading"><div><h2>Start advertising</h2><p>Reach the ZeroMiner audience</p></div></div>
+                  <div className="card-heading"><div><h2>Start advertising</h2><p>Reach the AltynZ audience</p></div></div>
                   <div className="quick-visual"><span>PV</span><div><b>Video placements</b><small>Subway Runner · YouTube Shorts</small></div></div>
                   <div className="quick-price"><span>Starting price</span><strong>$1.00 <small>/ 1,000 views</small></strong></div>
                   <p className="quick-note">Every submission is reviewed before it can appear in the game. Payment verification is handled separately.</p>
@@ -333,7 +333,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
             </section>
           )}
 
-          <footer className="cabinet-footer"><span>PaidVidz · AltynGroup</span><span>Advertising for the ZeroMiner ecosystem</span></footer>
+          <footer className="cabinet-footer"><span>PaidVidz · AltynGroup</span><span>Advertising for the AltynZ ecosystem</span></footer>
         </main>
       </div>
     </div>
@@ -449,7 +449,7 @@ function LandingPage({
             <span className="eyebrow"><span className="eyebrow-dot" /> ADVERTISING FOR THE ZERO MINER ECOSYSTEM</span>
             <h1>Your video.<br /><span>Your audience.</span></h1>
             <p className="hero-description">
-              Launch video campaigns and reach the ZeroMiner community through Subway Runner.
+              Launch video campaigns and reach the AltynZ community through Subway Runner.
               Create an order, pay with Altynka and follow every impression from one simple cabinet.
             </p>
             <button className="connect-button" type="button" onClick={onConnect} disabled={connecting}>
@@ -457,7 +457,7 @@ function LandingPage({
               <span aria-hidden="true">↗</span>
             </button>
             {error && <p className="connect-error" role="alert">{error}</p>}
-            <p className="connect-hint">Connect using your unlocked ZeroMiner wallet. No separate account required.</p>
+            <p className="connect-hint">Connect using your unlocked AltynZ Wallet. No separate account required.</p>
           </div>
 
           <div className="hero-visual" aria-hidden="true">
@@ -483,12 +483,12 @@ function LandingPage({
           <div className="section-heading"><span className="eyebrow">HOW IT WORKS</span><h2>From campaign to audience.</h2></div>
           <div className="steps-grid">
             <article className="step-card"><span className="step-number">01</span><h3>Create a campaign</h3><p>Add your video, choose your audience and set the number of impressions.</p></article>
-            <article className="step-card"><span className="step-number">02</span><h3>Pay with Altynka</h3><p>Fund your order with Altynka tokens through your ZeroMiner wallet.</p></article>
+            <article className="step-card"><span className="step-number">02</span><h3>Pay with Altynka</h3><p>Fund your order with Altynka tokens through your AltynZ Wallet.</p></article>
             <article className="step-card"><span className="step-number">03</span><h3>Reach players</h3><p>Your approved video becomes available in Subway Runner. Track delivery in your cabinet.</p></article>
           </div>
         </section>
       </main>
-      <footer className="landing-footer"><span>PAIDVIDZ · ALTYNGROUP</span><span>Built for the ZeroMiner ecosystem</span></footer>
+      <footer className="landing-footer"><span>PAIDVIDZ · ALTYNGROUP</span><span>Built for the AltynZ ecosystem</span></footer>
     </div>
   );
 }
@@ -576,7 +576,7 @@ export default function App() {
     const timeout = window.setTimeout(() => {
       setConnecting(false);
       setRequestId('');
-      setError('No response from ZeroMiner. Open PaidVidz from your wallet and try again.');
+      setError('No response from AltynZ Wallet. Open PaidVidz from your wallet and try again.');
     }, 15000);
     return () => {
       window.removeEventListener('message', handleMessage);

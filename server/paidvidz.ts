@@ -88,7 +88,7 @@ paidVidzRouter.post('/orders', async (req, res) => {
   const impressions = Number(req.body?.impressions);
   const idempotencyKey = clean(req.body?.idempotencyKey, 128);
   const videoId = youtubeId(videoUrl);
-  const pricePerImpression = Number(process.env.PAIDVIDZ_PRICE_PER_IMPRESSION_MICRO);
+  const pricePerThousandUsdCents = Number(process.env.PAIDVIDZ_PRICE_PER_1000_IMPRESSIONS_USD_CENTS);
   const currency = clean(process.env.PAIDVIDZ_PAYMENT_CURRENCY, 16);
 
   if (!address || address.length !== 35) return res.status(400).json({ error: 'invalid_wallet_address' });
@@ -96,11 +96,11 @@ paidVidzRouter.post('/orders', async (req, res) => {
   if (!videoId) return res.status(400).json({ error: 'valid_youtube_url_required' });
   if (!IMPRESSION_PLANS.has(impressions)) return res.status(400).json({ error: 'unsupported_impression_plan' });
   if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) return res.status(400).json({ error: 'valid_idempotency_key_required' });
-  if (!Number.isSafeInteger(pricePerImpression) || pricePerImpression <= 0 || !currency) {
+  if (!Number.isSafeInteger(pricePerThousandUsdCents) || pricePerThousandUsdCents <= 0 || !currency) {
     return res.status(503).json({ error: 'advertising_price_not_configured' });
   }
 
-  const priceMinor = impressions * pricePerImpression;
+  const priceMinor = (impressions * pricePerThousandUsdCents) / 1000;
   if (!Number.isSafeInteger(priceMinor)) return res.status(400).json({ error: 'price_overflow' });
 
   const tx = await db.transaction('write');

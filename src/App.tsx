@@ -26,6 +26,21 @@ type CampaignEvent = {
   createdAt: number;
 };
 
+type ModerationCampaign = {
+  orderId: string;
+  videoId: string;
+  title: string;
+  videoUrl: string;
+  providerVideoId: string;
+  advertiserAddress: string;
+  advertiserLabel: string;
+  impressionsOrdered: number;
+  priceMinor: number;
+  currency: string;
+  paymentStatus: string;
+  submittedAt: number;
+};
+
 type ApiResponse<T> = T & { error?: string; message?: string };
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -67,6 +82,11 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [isModerator, setIsModerator] = useState(false);
+  const [moderationQueue, setModerationQueue] = useState<ModerationCampaign[]>([]);
+  const [moderationLoading, setModerationLoading] = useState(false);
+  const [moderationBusy, setModerationBusy] = useState('');
+  const [rejectionReasons, setRejectionReasons] = useState<Record<string, string>>({});
 
   async function loadOrders() {
     setLoading(true);
@@ -81,7 +101,51 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
     }
   }
 
-  useEffect(() => { void loadOrders(); }, [advertiserAddress]);
+  async function loadModerationQueue() {
+    setModerationLoading(true);
+    setError('');
+    try {
+      const data = await api<{ campaigns: ModerationCampaign[] }>('/api/advertiser/moderation/queue');
+      setModerationQueue(data.campaigns);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not load moderation queue');
+    } finally {
+      setModerationLoading(false);
+    }
+  }
+
+  async function reviewCampaign(orderId: string, decision: 'approve' | 'reject') {
+    const reason = (rejectionReasons[orderId] || '').trim();
+    if (decision === 'reject' && !reason) {
+      setError('Add a rejection reason before rejecting this campaign.');
+      return;
+    }
+    setModerationBusy(orderId);
+    setError('');
+    setNotice('');
+    try {
+      await api<{ ok: boolean }>(`/api/advertiser/moderation/orders/${encodeURIComponent(orderId)}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, ...(decision === 'reject' ? { reason } : {}) }),
+      });
+      setNotice(decision === 'approve'
+        ? 'Campaign approved. It is now awaiting payment verification and is not serving yet.'
+        : 'Campaign rejected. The advertiser can see the reason in campaign history.');
+      setRejectionReasons((current) => ({ ...current, [orderId]: '' }));
+      await Promise.all([loadModerationQueue(), loadOrders()]);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not review campaign');
+    } finally {
+      setModerationBusy('');
+    }
+  }
+
+  useEffect(() => {
+    void loadOrders();
+    void api<{ moderator: boolean }>('/api/advertiser/moderation/session')
+      .then((data) => setIsModerator(data.moderator))
+      .catch(() => setIsModerator(false));
+  }, [advertiserAddress]);
 
   async function openOrder(order: AdvertiserOrder) {
     setSelectedOrder(order);
@@ -137,6 +201,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
     { id: 'campaigns' as const, label: 'Campaigns', icon: '▤' },
     { id: 'create' as const, label: 'New campaign', icon: '+' },
     { id: 'payments' as const, label: 'Payments', icon: '↗' },
+    ...(isModerator ? [{ id: 'moderation' as const, label: 'Moderation', icon: '✓' }] : []),
   ];
 
   function campaignStatus(order: AdvertiserOrder) {
@@ -223,14 +288,49 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
           <div className="page-heading">
             <div>
               <div className="page-kicker">ADVERTISER WORKSPACE</div>
-              <h1>{activeView === 'overview' ? 'Overview' : activeView === 'campaigns' ? 'Campaigns' : activeView === 'create' ? 'Create campaign' : activeView === 'payments' ? 'Payments' : selectedOrder?.title || 'Campaign details'}</h1>
-              <p>{activeView === 'overview' ? 'Track your video campaigns and audience reach.' : activeView === 'campaigns' ? 'Manage submitted videos and monitor delivery.' : activeView === 'create' ? 'Set up a video placement in the AltynZ ecosystem.' : activeView === 'payments' ? 'Review campaign budgets and payment status.' : 'Review campaign status, delivery and activity history.'}</p>
+              <h1>{activeView === 'overview' ? 'Overview' : activeView === 'campaigns' ? 'Campaigns' : activeView === 'create' ? 'Create campaign' : activeView === 'payments' ? 'Payments' : activeView === 'moderation' ? 'Moderation queue' : selectedOrder?.title || 'Campaign details'}</h1>
+              <p>{activeView === 'overview' ? 'Track your video campaigns and audience reach.' : activeView === 'campaigns' ? 'Manage submitted videos and monitor delivery.' : activeView === 'create' ? 'Set up a video placement in the AltynZ ecosystem.' : activeView === 'payments' ? 'Review campaign budgets and payment status.' : activeView === 'moderation' ? 'Review submitted creatives before payment and delivery.' : 'Review campaign status, delivery and activity history.'}</p>
             </div>
             {activeView !== 'create' && <button className="cabinet-button primary" type="button" onClick={() => { setActiveView('create'); setError(''); setNotice(''); }}>＋ New campaign</button>}
           </div>
 
           {error && <div className="cabinet-alert error" role="alert">{error}</div>}
           {notice && <div className="cabinet-alert success" role="status">{notice}</div>}
+
+          {activeView === 'moderation' && isModerator && (
+            <section className="cabinet-card moderation-card">
+              <div className="card-heading">
+                <div><h2>Pending review</h2><p>{moderationQueue.length} campaigns waiting for an operator decision</p></div>
+                <button className="text-button" type="button" onClick={() => void loadModerationQueue()} disabled={moderationLoading}>Refresh queue ↻</button>
+              </div>
+              {moderationLoading ? <div className="cabinet-empty">Loading moderation queue…</div>
+                : moderationQueue.length === 0 ? <div className="cabinet-empty"><h3>Queue is clear</h3><p>New advertiser submissions will appear here.</p></div>
+                : <div className="moderation-list">
+                  {moderationQueue.map((campaign) => (
+                    <article className="moderation-item" key={campaign.orderId}>
+                      <div className="moderation-item-heading">
+                        <div><h3>{campaign.title}</h3><p>Order {campaign.orderId} · {new Date(campaign.submittedAt).toLocaleString()}</p></div>
+                        <span className="campaign-status is-pending">Pending review</span>
+                      </div>
+                      <div className="moderation-meta">
+                        <span>Advertiser <b>{campaign.advertiserAddress.slice(0, 9)}…{campaign.advertiserAddress.slice(-6)}</b></span>
+                        <span>Package <b>{numberLabel(campaign.impressionsOrdered)} views</b></span>
+                        <span>Order value <b>{moneyLabel(campaign.priceMinor, campaign.currency)}</b></span>
+                      </div>
+                      <a className="moderation-video" href={`https://www.youtube.com/watch?v=${campaign.providerVideoId}`} target="_blank" rel="noreferrer">Open submitted video ↗</a>
+                      <label className="cabinet-field moderation-reason"><span>Rejection reason (required to reject)</span>
+                        <textarea value={rejectionReasons[campaign.orderId] || ''} onChange={(event) => setRejectionReasons((current) => ({ ...current, [campaign.orderId]: event.target.value.slice(0, 500) }))} maxLength={500} rows={2} placeholder="Explain what needs to be changed…" />
+                      </label>
+                      <div className="moderation-actions">
+                        <button className="cabinet-button primary" type="button" disabled={moderationBusy === campaign.orderId} onClick={() => void reviewCampaign(campaign.orderId, 'approve')}>{moderationBusy === campaign.orderId ? 'Saving…' : 'Approve campaign'}</button>
+                        <button className="cabinet-button secondary" type="button" disabled={moderationBusy === campaign.orderId || !(rejectionReasons[campaign.orderId] || '').trim()} onClick={() => void reviewCampaign(campaign.orderId, 'reject')}>Reject</button>
+                      </div>
+                    </article>
+                  ))}
+                </div>}
+              <p className="payment-disclaimer">Approval does not start delivery. The order remains inactive until Altynka payment is independently verified by the server.</p>
+            </section>
+          )}
 
           {activeView === 'overview' && (
             <>

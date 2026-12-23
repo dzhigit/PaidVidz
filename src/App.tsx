@@ -33,8 +33,8 @@ function numberLabel(value: number): string {
   return value.toLocaleString('en-US');
 }
 
-function tokenLabel(micro: number, currency: string): string {
-  return `${(micro / 1_000_000).toFixed(6).replace(/0+$/, '').replace(/\\.$/, '')} ${currency}`;
+function moneyLabel(minor: number, currency: string): string {
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(minor / 100);
 }
 
 function orderStatusLabel(order: AdvertiserOrder): string {

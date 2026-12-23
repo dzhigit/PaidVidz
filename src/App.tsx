@@ -108,7 +108,7 @@ function countryLabel(value: string): string {
   return countries.find((item) => item.value === value)?.label ?? value;
 }
 
-export default function App() {
+function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
   const [tab, setTab] = useState<'cabinet' | 'tv'>('cabinet');
   const [viewers, setViewers] = useState<Viewer[]>([]);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
@@ -153,7 +153,7 @@ export default function App() {
 
   async function loadCampaigns() {
     try {
-      const data = await api<{ campaigns: Campaign[] }>('/api/campaigns');
+      const data = await api<{ campaigns: Campaign[] }>(`/api/campaigns?advertiserId=${encodeURIComponent(advertiserAddress)}`);
       setCampaigns(data.campaigns);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not load campaigns');
@@ -193,7 +193,7 @@ export default function App() {
       const data = await api<{ campaign: Campaign }>('/api/campaigns', {
         method: 'POST',
         body: JSON.stringify({
-          advertiserId: 'demo-advertiser',
+          advertiserId,
           title,
           videoId,
           targetCountry,
@@ -284,13 +284,13 @@ export default function App() {
         <div className="brand">
           <div className="brand-mark">AC</div>
           <div>
-            <h1>Ads Cabinet Demo</h1>
-            <p>React + TypeScript · local libSQL demo · fake crypto gate</p>
+            <h1>PaidVidz</h1>
+            <p>Advertising campaigns for the ZeroMiner audience</p>
           </div>
         </div>
         <div className="topbar-meta">
-          <span className="pill">Demo only</span>
-          <span className="pill subtle">1 impression = 1 coin</span>
+          <span className="pill">Advertiser cabinet</span>
+          <span className="pill subtle mono">{advertiserAddress.slice(0, 8)}…{advertiserAddress.slice(-6)}</span>
         </div>
       </header>
 
@@ -660,4 +660,144 @@ export default function App() {
       </footer>
     </div>
   );
+}
+
+type WalletSession = {
+  address: string;
+  network: 'mainnet' | 'testnet';
+  chain: 'ZeroChain';
+};
+
+type WalletBridgeResponse = {
+  type: 'ALTYNZ_WALLET_RESPONSE';
+  version: 1;
+  requestId: string;
+  ok: boolean;
+  session?: WalletSession;
+  error?: string;
+};
+
+const WALLET_ORIGIN = import.meta.env.VITE_ZEROCHAIN_WALLET_ORIGIN || 'https://altynz.cc';
+
+function LandingPage({
+  onConnect,
+  connecting,
+  error,
+}: {
+  onConnect: () => void;
+  connecting: boolean;
+  error: string;
+}) {
+  return (
+    <div className="landing">
+      <header className="landing-nav">
+        <a className="landing-brand" href="/" aria-label="PaidVidz home">
+          <span className="landing-mark">PV</span>
+          <span>PaidVidz</span>
+        </a>
+        <span className="landing-network">POWERED BY ZEROCHAIN</span>
+      </header>
+
+      <main className="landing-main">
+        <section className="hero">
+          <div className="hero-copy">
+            <span className="eyebrow"><span className="eyebrow-dot" /> ADVERTISING FOR THE ZERO MINER ECOSYSTEM</span>
+            <h1>Your video.<br /><span>Your audience.</span></h1>
+            <p className="hero-description">
+              Launch video campaigns and reach the ZeroMiner community through Subway Runner.
+              Create an order, pay with Altynka and follow every impression from one simple cabinet.
+            </p>
+            <button className="connect-button" type="button" onClick={onConnect} disabled={connecting}>
+              <span>{connecting ? 'Connecting to AltynZ…' : 'Sign in with AltynZ'}</span>
+              <span aria-hidden="true">↗</span>
+            </button>
+            {error && <p className="connect-error" role="alert">{error}</p>}
+            <p className="connect-hint">Connect using your unlocked ZeroMiner wallet. No separate account required.</p>
+          </div>
+
+          <div className="hero-visual" aria-hidden="true">
+            <div className="visual-glow" />
+            <div className="video-card">
+              <div className="video-screen">
+                <div className="screen-grid" />
+                <div className="play-button">▶</div>
+                <span className="screen-label">YOUR CAMPAIGN</span>
+                <span className="screen-time">00:25</span>
+              </div>
+              <div className="video-card-footer">
+                <div><span className="mini-label">CAMPAIGN REACH</span><strong>10,000 <small>views</small></strong></div>
+                <span className="live-indicator">● LIVE</span>
+              </div>
+            </div>
+            <div className="float-chip chip-top"><span className="chip-icon">↗</span><span><b>Subway Runner</b><small>In-game video placement</small></span></div>
+            <div className="float-chip chip-bottom"><span className="coin-icon">Z</span><span><b>Altynka</b><small>Native campaign payments</small></span></div>
+          </div>
+        </section>
+
+        <section className="how-section">
+          <div className="section-heading"><span className="eyebrow">HOW IT WORKS</span><h2>From campaign to audience.</h2></div>
+          <div className="steps-grid">
+            <article className="step-card"><span className="step-number">01</span><h3>Create a campaign</h3><p>Add your video, choose your audience and set the number of impressions.</p></article>
+            <article className="step-card"><span className="step-number">02</span><h3>Pay with Altynka</h3><p>Fund your order with Altynka tokens through your ZeroMiner wallet.</p></article>
+            <article className="step-card"><span className="step-number">03</span><h3>Reach players</h3><p>Your approved video becomes available in Subway Runner. Track delivery in your cabinet.</p></article>
+          </div>
+        </section>
+      </main>
+      <footer className="landing-footer"><span>PAIDVIDZ · ALTYNGROUP</span><span>Built for the ZeroMiner ecosystem</span></footer>
+    </div>
+  );
+}
+
+export default function App() {
+  const [session, setSession] = useState<WalletSession | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [error, setError] = useState('');
+  const [requestId, setRequestId] = useState('');
+
+  useEffect(() => {
+    if (!requestId) return;
+    const handleMessage = (event: MessageEvent<WalletBridgeResponse>) => {
+      if (event.source !== window.opener || event.origin !== WALLET_ORIGIN) return;
+      const data = event.data;
+      if (!data || data.type !== 'ALTYNZ_WALLET_RESPONSE' || data.version !== 1 || data.requestId !== requestId) return;
+      setConnecting(false);
+      setRequestId('');
+      if (!data.ok || !data.session?.address || data.session.chain !== 'ZeroChain') {
+        setError(data.error || 'AltynZ wallet did not authorize this session.');
+        return;
+      }
+      setSession(data.session);
+      setError('');
+    };
+    window.addEventListener('message', handleMessage);
+    const timeout = window.setTimeout(() => {
+      setConnecting(false);
+      setRequestId('');
+      setError('No response from ZeroMiner. Open PaidVidz from your wallet and try again.');
+    }, 15000);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      window.clearTimeout(timeout);
+    };
+  }, [requestId]);
+
+  function connectWallet() {
+    setError('');
+    if (!window.opener || window.opener === window) {
+      setError('Please open PaidVidz from the ZeroMiner wallet to connect securely.');
+      return;
+    }
+    const id = globalThis.crypto?.randomUUID?.() ?? `paidvidz-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setRequestId(id);
+    setConnecting(true);
+    window.opener.postMessage({
+      type: 'ALTYNZ_WALLET_REQUEST',
+      version: 1,
+      requestId: id,
+      method: 'getSession',
+    }, WALLET_ORIGIN);
+  }
+
+  if (session) return <CabinetApp advertiserAddress={session.address} />;
+  return <LandingPage onConnect={connectWallet} connecting={connecting} error={error} />;
 }

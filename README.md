@@ -84,6 +84,6 @@ The browser cannot set the unit price or total.
 ## Remaining production work
 
 - Verify Altynka payments on-chain (sender, recipient, token, amount, network and confirmations).
-- Add moderation, refunds and campaign activation controls.
+- Add payment reconciliation, refunds and campaign activation controls.
 - Add rate limiting and operational monitoring for public challenge issuance.
 - Publish and integrate `@altynz/bridge@0.2.0` after its SDK PR is reviewed and validated.

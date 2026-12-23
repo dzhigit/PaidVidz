@@ -291,7 +291,7 @@ export function moderatorWalletAllowed(
   configured = process.env.PAIDVIDZ_MODERATOR_WALLETS || '',
 ): boolean {
   const identity = `${session.chain}:${session.network}:${session.address}`;
-  return configured.split(/[;,\\n]/).map((entry) => entry.trim()).filter(Boolean).includes(identity);
+  return configured.split(/[;,\n]/).map((entry) => entry.trim()).filter(Boolean).includes(identity);
 }
 
 function requireModerator(req: Request, res: Response): AuthSession | null {

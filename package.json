@@ -9,7 +9,8 @@
     "dev:web": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
-    "start": "tsx server.ts"
+    "start": "tsx server.ts",
+    "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",

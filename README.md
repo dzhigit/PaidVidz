@@ -13,6 +13,8 @@ Configure the required values in `.env`:
 
 - `TURSO_URL` and `TURSO_AUTH_TOKEN`: the shared Turso database used by the advertising delivery service.
 - `PAIDVIDZ_SESSION_SECRET`: at least 32 random characters (for example, `openssl rand -hex 32`).
+- `PAIDVIDZ_MODERATOR_TOKEN`: at least 32 random characters for server-to-server moderation requests. Never put this token in frontend code or expose it to advertisers.
+- `PAIDVIDZ_MODERATOR_ID`: optional audit identity recorded for moderation actions.
 - `PAIDVIDZ_APP_ORIGIN`: the exact HTTPS origin of this deployment.
 - `PAIDVIDZ_PRICE_PER_1000_IMPRESSIONS_USD_CENTS=100`: $1.00 per 1,000 impressions.
 - `PAIDVIDZ_PAYMENT_CURRENCY=USD`.
@@ -55,7 +57,17 @@ New submissions are stored in the shared advertising database:
 - `ad_orders` → `pending_review`
 - `ad_order_details` → `payment_status = pending`
 
-Subway Runner only serves approved, paid and active ad rows. The current cabinet does not settle Altynka payments or activate campaigns.
+Subway Runner serves only rows where both the creative and order are active. Approval alone leaves the order at `pending_payment`, so it is not eligible for delivery. The current cabinet does not settle Altynka payments or activate campaigns.
+
+## Moderation API
+
+The server exposes a token-protected moderation queue and review action under `/api/advertiser/moderation`:
+
+- `GET /api/advertiser/moderation/queue` lists campaigns awaiting review.
+- `POST /api/advertiser/moderation/orders/:orderId/review` accepts `{ "decision": "approve" }` or `{ "decision": "reject", "reason": "..." }`.
+- Send `Authorization: Bearer <PAIDVIDZ_MODERATOR_TOKEN>` and the exact configured `Origin` header.
+- Approval activates the creative but moves the order only to `pending_payment`. Rejection marks both creative and order rejected. Every decision is transactional and appended to the campaign event history.
+- Do not place the moderator token in the browser, wallet bridge, or public client bundle. A dedicated operator UI/session flow is still to be built.
 
 ## Pricing
 

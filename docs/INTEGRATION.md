@@ -18,9 +18,9 @@ The wallet login uses **Challenge–Response Authentication**:
 2. The user explicitly approves the connection in AltynZ Wallet.
 3. PaidVidz calls `POST /api/auth/challenge`; the server generates a 32-byte random nonce, stores only its SHA-256 hash, and returns a five-minute challenge.
 4. The wallet validates the exact origin, opener window, wallet address, network and expiry. It shows a separate confirmation and signs the canonical `ALTYNZ_WALLET_AUTH/v1` message.
-5. PaidVidz calls `POST /api/auth/verify`; the server verifies the secp256k1 signature and public-key-derived address, atomically marks the nonce consumed, and issues a 12-hour HttpOnly/Secure/SameSite=Lax cookie.
+5. PaidVidz calls `POST /api/auth/verify`; the server selects a verifier by `chain`, validates the network/address and signature with that chain adapter, atomically marks the nonce consumed, and issues a 12-hour HttpOnly/Secure/SameSite=Lax cookie. ZeroChain's original secp256k1 verifier remains the default.
 
-The server never trusts a browser-supplied address as proof of identity. Private keys remain inside the wallet. The signature is for login only; it does not build or broadcast a transaction.
+The server never trusts a browser-supplied address as proof of identity. Private keys remain inside the wallet. The signature is for login only; it does not build or broadcast a transaction. Future Solana/EVM/TON/Litecoin verifiers register through the chain-adapter interface; unsupported chains fail closed until their verifier is registered.
 
 ## Required environment
 

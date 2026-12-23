@@ -22,6 +22,7 @@ type CampaignEvent = {
   fromStatus: string | null;
   toStatus: string | null;
   actor: string;
+  reason?: string | null;
   createdAt: number;
 };
 
@@ -288,7 +289,8 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
                     {campaignEvents.map((event, index) => (
                       <li key={`${event.type}-${event.createdAt}-${index}`}>
                         <span className="timeline-dot" />
-                        <div><strong>{event.type.replaceAll('.', ' ').replaceAll('_', ' ')}</strong><small>{event.toStatus ? `Status: ${event.toStatus.replaceAll('_', ' ')}` : 'Campaign created'} · {new Date(event.createdAt).toLocaleString()}</small></div>
+                        <div><strong>{event.type.replaceAll('.', ' ').replaceAll('_', ' ')}</strong><small>{event.toStatus ? `Status: ${event.toStatus.replaceAll('_', ' ')}` : 'Campaign created'} · {new Date(event.createdAt).toLocaleString()}</small>
+                          {event.reason && <p className="timeline-reason">Reason: {event.reason}</p>}</div>
                       </li>
                     ))}
                   </ol>

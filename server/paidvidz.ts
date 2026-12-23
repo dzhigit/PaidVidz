@@ -85,7 +85,7 @@ function base58Encode(bytes: Uint8Array): string {
   return output;
 }
 
-function pubkeyToAddress(pubkey: Uint8Array, network: 'mainnet' | 'testnet'): string {
+export function pubkeyToAddress(pubkey: Uint8Array, network: 'mainnet' | 'testnet'): string {
   if (pubkey.length !== 33 && pubkey.length !== 65) throw new Error('invalid_public_key');
   const version = network === 'mainnet' ? VERSION_MAINNET : VERSION_TESTNET;
   const versionBytes = Uint8Array.of((version >>> 8) & 0xff, version & 0xff);

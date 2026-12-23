@@ -23,5 +23,7 @@ nonce:${'A'.repeat(43)}
 issuedAt:1700000000000
 expiresAt:1700000300000`;
 
+  const publicKey = Buffer.from('0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798', 'hex');
+  assert.equal(pubkeyToAddress(publicKey, 'mainnet'), challenge.address);
   assert.equal(buildChallengeMessage(challenge), expected);
 });

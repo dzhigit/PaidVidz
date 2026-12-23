@@ -40,9 +40,9 @@ function decodeBase58Check(value: string): Buffer | null {
   let leadingZeroes = 0;
   while (leadingZeroes < value.length && value[leadingZeroes] === '1') leadingZeroes += 1;
   if (leadingZeroes) decoded = Buffer.concat([Buffer.alloc(leadingZeroes), decoded]);
-  if (decoded.length !== 25) return null;
-  const payload = decoded.subarray(0, 21);
-  const checksum = decoded.subarray(21);
+  if (decoded.length !== 26) return null;
+  const payload = decoded.subarray(0, 22);
+  const checksum = decoded.subarray(22);
   if (!timingSafeEqual(sha256(sha256(payload)).subarray(0, 4), checksum)) return null;
   return payload;
 }
@@ -57,15 +57,15 @@ export function verifyWalletChallengeProof(input: {
 }): boolean {
   const { challenge, address, network, publicKeyHex, signatureHex, expectedPubKeyHashPrefix } = input;
   if (!challenge || challenge.length > 4096 || !address || !['mainnet', 'testnet'].includes(network)) return false;
-  if (!Number.isInteger(expectedPubKeyHashPrefix) || expectedPubKeyHashPrefix < 0 || expectedPubKeyHashPrefix > 255) return false;
+  if (!Number.isInteger(expectedPubKeyHashPrefix) || expectedPubKeyHashPrefix < 0 || expectedPubKeyHashPrefix > 65535) return false;
   if (!/^(02|03)[0-9a-fA-F]{64}$/.test(publicKeyHex)) return false;
   if (!/^(?:[0-9a-fA-F]{2}){8,72}$/.test(signatureHex)) return false;
 
   try {
     const publicKeyBytes = Buffer.from(publicKeyHex, 'hex');
     const payload = decodeBase58Check(address);
-    if (!payload || payload[0] !== expectedPubKeyHashPrefix) return false;
-    if (!timingSafeEqual(payload.subarray(1), hash160(publicKeyBytes))) return false;
+    if (!payload || payload.readUInt16BE(0) !== expectedPubKeyHashPrefix) return false;
+    if (!timingSafeEqual(payload.subarray(2), hash160(publicKeyBytes))) return false;
 
     const publicKey = createPublicKey({
       key: Buffer.concat([SECP256K1_SPKI_PREFIX, publicKeyBytes]),

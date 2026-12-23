@@ -5,8 +5,11 @@ import { createClient } from '@libsql/client';
 
 export const paidVidzRouter = Router();
 
+const tursoUrl = process.env.TURSO_URL;
+if (!tursoUrl) throw new Error('TURSO_URL is required for the shared PaidVidz advertiser database.');
+
 const db = createClient({
-  url: process.env.TURSO_URL ?? 'file:./data/ads-demo.db',
+  url: tursoUrl,
   authToken: process.env.TURSO_AUTH_TOKEN || undefined,
 });
 
@@ -51,7 +54,11 @@ function requestSession(req: Request) {
     .find((part) => part.startsWith(AUTH_COOKIE + '='));
   if (!cookie) return null;
   const token = cookie.slice(AUTH_COOKIE.length + 1);
-  return readWalletSessionToken(decodeURIComponent(token), sessionSecret());
+  try {
+    return readWalletSessionToken(decodeURIComponent(token), sessionSecret());
+  } catch {
+    return null;
+  }
 }
 
 function setSessionCookie(res: import('express').Response, token: string | null): void {

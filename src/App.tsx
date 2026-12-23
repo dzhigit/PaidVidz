@@ -260,7 +260,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
         <div className="sidebar-label">WORKSPACE</div>
         <nav className="cabinet-nav" aria-label="Main navigation">
           {navigation.map((item) => (
-            <button key={item.id} type="button" className={`cabinet-nav-item ${activeView === item.id ? 'selected' : ''}`} onClick={() => { setActiveView(item.id); setError(''); setNotice(''); }}>
+            <button key={item.id} type="button" className={`cabinet-nav-item ${activeView === item.id ? 'selected' : ''}`} onClick={() => { setActiveView(item.id); setError(''); setNotice(''); if (item.id === 'moderation') void loadModerationQueue(); }}>
               <span className="nav-icon">{item.icon}</span>{item.label}
               {item.id === 'campaigns' && orders.length > 0 && <span className="nav-count">{orders.length}</span>}
             </button>

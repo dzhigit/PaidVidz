@@ -74,7 +74,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
   const [title, setTitle] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
   const [impressions, setImpressions] = useState(1000);
-  const [activeView, setActiveView] = useState<'overview' | 'campaigns' | 'create' | 'payments' | 'detail'>('overview');
+  const [activeView, setActiveView] = useState<'overview' | 'campaigns' | 'create' | 'payments' | 'detail' | 'moderation'>('overview');
   const [selectedOrder, setSelectedOrder] = useState<AdvertiserOrder | null>(null);
   const [campaignEvents, setCampaignEvents] = useState<CampaignEvent[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);

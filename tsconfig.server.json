@@ -6,5 +6,5 @@
     "noEmit": true,
     "esModuleInterop": true
   },
-  "include": ["server.ts", "server/**/*.ts"]
+  "include": ["server.ts", "server/**/*.ts", "api/**/*.ts"]
 }

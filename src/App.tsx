@@ -87,6 +87,7 @@ function CabinetApp({ advertiserAddress, onLogout }: { advertiserAddress: string
   const [moderationLoading, setModerationLoading] = useState(false);
   const [moderationBusy, setModerationBusy] = useState('');
   const [rejectionReasons, setRejectionReasons] = useState<Record<string, string>>({});
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
   async function loadOrders() {
     setLoading(true);
@@ -278,12 +279,52 @@ function CabinetApp({ advertiserAddress, onLogout }: { advertiserAddress: string
         <header className="cabinet-topbar">
           <div className="breadcrumb">PaidVidz <span>/</span> Advertiser</div>
           <div className="topbar-right">
-            <span className="connection-state"><i /> Signed in · {advertiserAddress.slice(0, 8)}…{advertiserAddress.slice(-6)}</span>
+            <span className="connection-state"><i /> Session active</span>
             <button className="icon-button" type="button" onClick={() => void loadOrders()} disabled={loading} aria-label="Refresh data" title="Refresh data">↻</button>
-            <span className="avatar-mark">A</span>
-            <button className="text-button" type="button" onClick={() => {
-              void onLogout().catch((cause) => setError(cause instanceof Error ? cause.message : 'Could not sign out.'));
-            }}>Sign out</button>
+            <div className="account-menu-wrap">
+              <button
+                className={accountMenuOpen ? 'account-control is-open' : 'account-control'}
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={accountMenuOpen}
+                aria-label="Open wallet account menu"
+                onClick={() => setAccountMenuOpen((open) => !open)}
+              >
+                <span className="account-avatar">A</span>
+                <span className="account-control-copy">
+                  <strong>{advertiserAddress.slice(0, 8)}…{advertiserAddress.slice(-6)}</strong>
+                  <small>AltynZ Wallet</small>
+                </span>
+                <span className="account-chevron" aria-hidden="true">⌄</span>
+              </button>
+              {accountMenuOpen && (
+                <div className="account-dropdown" role="menu" aria-label="Wallet account">
+                  <div className="account-dropdown-heading">
+                    <span className="account-avatar large">A</span>
+                    <span><strong>Wallet account</strong><small>Signed in to PaidVidz</small></span>
+                  </div>
+                  <div className="account-detail">
+                    <small>WALLET ADDRESS</small>
+                    <strong title={advertiserAddress}>{advertiserAddress.slice(0, 12)}…{advertiserAddress.slice(-10)}</strong>
+                  </div>
+                  <div className="account-detail">
+                    <small>NETWORK</small>
+                    <strong>ZeroChain</strong>
+                  </div>
+                  <button
+                    className="account-signout"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      void onLogout().catch((cause) => setError(cause instanceof Error ? cause.message : 'Could not sign out.'));
+                    }}
+                  >
+                    <span aria-hidden="true">↪</span> Sign out
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 

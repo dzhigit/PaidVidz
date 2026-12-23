@@ -49,6 +49,20 @@ async function ensureSchema(db: Client): Promise<void> {
         expires_at INTEGER NOT NULL,
         consumed_at INTEGER
       )`);
+      await db.execute(`CREATE TABLE IF NOT EXISTS paidvidz_order_events (
+        id TEXT PRIMARY KEY,
+        order_id TEXT NOT NULL,
+        advertiser_user_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        from_status TEXT,
+        to_status TEXT,
+        actor_type TEXT NOT NULL,
+        actor_id TEXT,
+        details_json TEXT,
+        created_at INTEGER NOT NULL
+      )`);
+      await db.execute(`CREATE INDEX IF NOT EXISTS idx_paidvidz_order_events_order
+        ON paidvidz_order_events (order_id, created_at DESC)`);
       // Upgrade tables created by the original ZeroChain-only implementation.
       const columns = await db.execute('PRAGMA table_info(paidvidz_auth_challenges)');
       if (!columns.rows.some((row) => String((row as Record<string, unknown>).name) === 'chain')) {
@@ -478,6 +492,54 @@ paidVidzAuthRouter.post('/logout', (req, res) => {
   return res.json({ ok: true });
 });
 
+paidVidzRouter.get('/orders/:orderId', async (req, res) => {
+  const session = requireSession(req, res);
+  if (!session) return;
+  const db = getDatabase();
+  if (!db) return res.status(503).json({ error: 'shared_turso_not_configured' });
+  const orderId = clean(req.params.orderId, 128);
+  if (!orderId) return res.status(400).json({ error: 'invalid_order_id' });
+
+  try {
+    const result = await db.execute({
+      sql: `SELECT v.id AS video_id, v.title, v.video_url, v.provider_video_id,
+          v.placement, v.status AS video_status, v.created_at,
+          o.id, o.impressions_ordered, o.impressions_served, o.status AS order_status,
+          d.payment_status, d.price_minor, d.currency
+        FROM ad_videos v
+        INNER JOIN ad_orders o ON o.video_id = v.id
+        LEFT JOIN ad_order_details d ON d.order_id = o.id
+        WHERE o.id = ? AND o.advertiser_user_id = ? LIMIT 1`,
+      args: [orderId, session.address],
+    });
+    if (!result.rows.length) return res.status(404).json({ error: 'order_not_found' });
+
+    const events = await db.execute({
+      sql: `SELECT event_type, from_status, to_status, actor_type, created_at
+        FROM paidvidz_order_events
+        WHERE order_id = ? AND advertiser_user_id = ?
+        ORDER BY created_at ASC LIMIT 100`,
+      args: [orderId, session.address],
+    });
+    return res.json({
+      order: orderDto(result.rows[0] as Record<string, unknown>),
+      events: events.rows.map((row) => {
+        const event = row as Record<string, unknown>;
+        return {
+          type: String(event.event_type),
+          fromStatus: event.from_status === null ? null : String(event.from_status),
+          toStatus: event.to_status === null ? null : String(event.to_status),
+          actor: String(event.actor_type),
+          createdAt: Number(event.created_at),
+        };
+      }),
+    });
+  } catch (error) {
+    console.error('[paidvidz order detail] failed:', error);
+    return res.status(503).json({ error: 'shared_ads_storage_unavailable' });
+  }
+});
+
 paidVidzRouter.get('/orders', async (req, res) => {
   const session = requireSession(req, res);
   if (!session) return;
@@ -564,7 +626,7 @@ paidVidzRouter.post('/orders', async (req, res) => {
       sql: `INSERT INTO ad_orders
         (id, video_id, advertiser_user_id, impressions_ordered, impressions_served,
          starts_at, ends_at, status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, 0, NULL, NULL, 'pending_payment', ?, ?)`,
+        VALUES (?, ?, ?, ?, 0, NULL, NULL, 'pending_review', ?, ?)`,
       args: [orderId, videoRecordId, session.address, impressions, now, now],
     });
     await tx.execute({
@@ -573,6 +635,15 @@ paidVidzRouter.post('/orders', async (req, res) => {
          idempotency_key, payment_ref, paid_at, created_at)
         VALUES (?, 'zerochain', ?, ?, 'pending', ?, NULL, NULL, ?)`,
       args: [orderId, currency, priceMinor, idempotencyKey, now],
+    });
+    await tx.execute({
+      sql: `INSERT INTO paidvidz_order_events
+        (id, order_id, advertiser_user_id, event_type, from_status, to_status,
+         actor_type, actor_id, details_json, created_at)
+        VALUES (?, ?, ?, 'campaign.submitted', NULL, 'pending_review',
+         'advertiser', ?, ?, ?)`,
+      args: [randomBytes(16).toString('hex'), orderId, session.address, session.address,
+        JSON.stringify({ impressionsOrdered: impressions, priceMinor, currency }), now],
     });
 
     const created = await tx.execute({

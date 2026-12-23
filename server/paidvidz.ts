@@ -73,7 +73,7 @@ function expectedAddressPrefix(network: WalletNetwork): number | null {
   const raw = network === 'mainnet'
     ? process.env.ZEROCHAIN_MAINNET_PUBKEY_HASH_PREFIX
     : process.env.ZEROCHAIN_TESTNET_PUBKEY_HASH_PREFIX;
-  if (!raw || !/^(?:0x)?[0-9a-fA-F]{1,2}$/.test(raw.trim())) return null;
+  if (!raw || !/^(?:0x)?[0-9a-fA-F]{1,4}$/.test(raw.trim())) return null;
   return Number.parseInt(raw.trim().replace(/^0x/i, ''), 16);
 }
 

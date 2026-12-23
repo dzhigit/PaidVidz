@@ -278,7 +278,7 @@ function CabinetApp({ advertiserAddress, onLogout }: { advertiserAddress: string
         <header className="cabinet-topbar">
           <div className="breadcrumb">PaidVidz <span>/</span> Advertiser</div>
           <div className="topbar-right">
-            <span className="connection-state"><i /> Wallet connected</span>
+            <span className="connection-state"><i /> Signed in · {advertiserAddress.slice(0, 8)}…{advertiserAddress.slice(-6)}</span>
             <button className="icon-button" type="button" onClick={() => void loadOrders()} disabled={loading} aria-label="Refresh data" title="Refresh data">↻</button>
             <span className="avatar-mark">A</span>
             <button className="text-button" type="button" onClick={() => {
@@ -650,17 +650,47 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    void fetch('/api/auth/session', { credentials: 'include' })
-      .then(async (response) => {
-        if (!response.ok) return null;
+    let checking = false;
+
+    const refreshSession = async () => {
+      if (checking || document.visibilityState === 'hidden') return;
+      checking = true;
+      try {
+        const response = await fetch('/api/auth/session', {
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        if (!response.ok) return;
         const data = await response.json() as { session?: WalletSession | null };
-        return data.session ?? null;
-      })
-      .then((savedSession) => {
-        if (active && savedSession?.address && savedSession.chain) setSession(savedSession);
-      })
-      .catch(() => undefined);
-    return () => { active = false; };
+        if (!active) return;
+        const savedSession = data.session;
+        if (savedSession?.address && savedSession.chain && savedSession.network) {
+          setSession(savedSession);
+        } else {
+          setSession(null);
+        }
+      } catch {
+        // A temporary network failure must not be mistaken for an expired session.
+      } finally {
+        checking = false;
+      }
+    };
+
+    void refreshSession();
+    const interval = window.setInterval(() => { void refreshSession(); }, 60_000);
+    const onFocus = () => { void refreshSession(); };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refreshSession();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, []);
 
   useEffect(() => {

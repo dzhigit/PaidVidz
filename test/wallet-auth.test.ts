@@ -37,3 +37,40 @@ testCase('verifies a signed ZeroChain wallet challenge against its derived addre
 testCase('rejects malformed compact signatures and public keys', () => {
   assert.equal(verifyWalletChallengeSignature('hello', 'abcd', 'abcd', address, 'mainnet'), false);
 });
+
+testCase('supports a separately registered chain verifier without changing ZeroChain', async () => {
+  const {
+    registerWalletAuthChainAdapter,
+    verifyWalletChallengeWithAdapter,
+  } = await import('../server/paidvidz.js');
+  registerWalletAuthChainAdapter({
+    chain: 'Solana',
+    supportsNetwork: (network) => network === 'devnet' || network === 'mainnet',
+    isValidAddress: (candidate) => candidate.startsWith('So') && candidate.length <= 64,
+    verifySignature: (message, signature, key, candidate, network) =>
+      message.includes('chain:Solana') && signature === 'solana-proof'
+        && key === 'solana-public-key' && candidate.startsWith('So') && network === 'devnet',
+  });
+
+  const challenge = {
+    audience: 'PaidVidz',
+    origin: 'https://paid-vidz.vercel.app',
+    chain: 'Solana',
+    network: 'devnet',
+    address: 'So11111111111111111111111111111111111111112',
+    nonce: 'B'.repeat(43),
+    issuedAt: 1_800_000_000_000,
+    expiresAt: 1_800_000_300_000,
+  };
+  const message = buildChallengeMessage(challenge);
+  assert.match(message, /chain:Solana\\nnetwork:devnet/);
+  assert.equal(verifyWalletChallengeWithAdapter(
+    'Solana', message, 'solana-proof', 'solana-public-key', challenge.address, 'devnet',
+  ), true);
+  assert.equal(verifyWalletChallengeWithAdapter(
+    'Solana', message, 'solana-proof', 'solana-public-key', challenge.address, 'testnet',
+  ), false);
+  assert.equal(verifyWalletChallengeWithAdapter(
+    'UnknownChain', message, 'proof', 'key', challenge.address, 'devnet',
+  ), false);
+});

@@ -649,7 +649,7 @@ paidVidzRouter.get('/orders/:orderId', async (req, res) => {
     if (!result.rows.length) return res.status(404).json({ error: 'order_not_found' });
 
     const events = await db.execute({
-      sql: `SELECT event_type, from_status, to_status, actor_type, created_at
+      sql: `SELECT event_type, from_status, to_status, actor_type, details_json, created_at
         FROM paidvidz_order_events
         WHERE order_id = ? AND advertiser_user_id = ?
         ORDER BY created_at ASC LIMIT 100`,
@@ -659,11 +659,19 @@ paidVidzRouter.get('/orders/:orderId', async (req, res) => {
       order: orderDto(result.rows[0] as Record<string, unknown>),
       events: events.rows.map((row) => {
         const event = row as Record<string, unknown>;
+        let details: Record<string, unknown> = {};
+        if (typeof event.details_json === 'string') {
+          try {
+            const parsed: unknown = JSON.parse(event.details_json);
+            if (isRecord(parsed)) details = parsed;
+          } catch { /* Ignore malformed legacy event metadata. */ }
+        }
         return {
           type: String(event.event_type),
           fromStatus: event.from_status === null ? null : String(event.from_status),
           toStatus: event.to_status === null ? null : String(event.to_status),
           actor: String(event.actor_type),
+          reason: typeof details.reason === 'string' ? details.reason : null,
           createdAt: Number(event.created_at),
         };
       }),

@@ -1,6 +1,6 @@
 # PaidVidz
 
-PaidVidz is the advertiser cabinet for the ZeroMiner ecosystem. Advertisers connect with AltynZ Wallet, submit YouTube video campaigns, choose an impression package and track order delivery from the shared ZeroMiner ad database.
+PaidVidz is the advertising platform for the AltynZ ecosystem. Advertisers connect securely with AltynZ Wallet, submit YouTube video campaigns, choose an impression package and track campaign delivery.
 
 ## Local setup
 
@@ -11,7 +11,7 @@ cp .env.example .env
 
 Configure the required values in `.env`:
 
-- `TURSO_URL` and `TURSO_AUTH_TOKEN`: the same Turso database used by ZeroMiner.
+- `TURSO_URL` and `TURSO_AUTH_TOKEN`: the shared Turso database used by the advertising delivery service.
 - `PAIDVIDZ_SESSION_SECRET`: at least 32 random characters (for example, `openssl rand -hex 32`).
 - `PAIDVIDZ_APP_ORIGIN`: the exact HTTPS origin of this deployment.
 - `PAIDVIDZ_PRICE_PER_1000_IMPRESSIONS_USD_CENTS=100`: $1.00 per 1,000 impressions.
@@ -49,13 +49,13 @@ The private key never leaves AltynZ Wallet. Challenge signing is not a transacti
 
 ## Campaign lifecycle
 
-New submissions write to the shared ZeroMiner tables:
+New submissions are stored in the shared advertising database:
 
 - `ad_videos` → `pending_review`
-- `ad_orders` → `pending_payment`
+- `ad_orders` → `pending_review`
 - `ad_order_details` → `payment_status = pending`
 
-Subway Runner only serves approved and active ad rows. The current cabinet does not settle Altynka payments or activate campaigns.
+Subway Runner only serves approved, paid and active ad rows. The current cabinet does not settle Altynka payments or activate campaigns.
 
 ## Pricing
 

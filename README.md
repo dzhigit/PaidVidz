@@ -25,16 +25,17 @@ Run the API and Vite development server:
 npm run dev
 ```
 
-Open the Vite URL only for UI work. Wallet signing requires the exact HTTPS origin configured in the wallet host and in `PAIDVIDZ_APP_ORIGIN`.
+Open the Vite URL for local UI work. `npm start` runs the API only on port 3001; the Vite dev server serves the UI and proxies `/api`. Wallet signing requires the exact HTTPS origin configured in the wallet host and in `PAIDVIDZ_APP_ORIGIN`.
 
-Production:
+Production checks:
 
 ```bash
 npm run typecheck
 npm test
 npm run build
-npm start
 ```
+
+Vercel serves the Vite `dist` output and routes `/api/*` through `api/[...path].ts` to the shared Express application. Configure the required environment variables in the Vercel project. `npm start` is for running the API separately outside Vercel.
 
 ## Wallet authentication
 

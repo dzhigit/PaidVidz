@@ -1,39 +1,195 @@
-import { randomUUID } from 'node:crypto';
-import { Router } from 'express';
-import { createClient } from '@libsql/client';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createClient, type Client } from '@libsql/client';
+import { hmac } from '@noble/hashes/hmac';
+import { ripemd160 } from '@noble/hashes/ripemd160';
+import { sha256 } from '@noble/hashes/sha256';
+import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
+import * as secp from '@noble/secp256k1';
+import { Router, type Request, type Response } from 'express';
 
+secp.etc.hmacSha256Sync = (key, ...msgs) => hmac(sha256, key, concatBytes(...msgs));
+
+export const paidVidzAuthRouter = Router();
 export const paidVidzRouter = Router();
 
-const db = createClient({
-  url: process.env.TURSO_URL ?? 'file:./data/ads-demo.db',
-  authToken: process.env.TURSO_AUTH_TOKEN || undefined,
-});
-
-const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+const APP_ORIGIN = process.env.PAIDVIDZ_APP_ORIGIN || 'https://paid-vidz.vercel.app';
+const SESSION_COOKIE = 'paidvidz_session';
+const SESSION_TTL_SECONDS = 12 * 60 * 60;
+const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const CLOCK_SKEW_MS = 60 * 1000;
 const IMPRESSION_PLANS = new Set([1000, 2500, 5000, 10000]);
+const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const VERSION_MAINNET = 0x1cb8;
+const VERSION_TESTNET = 0x2098;
+
+let database: Client | null = null;
+let schemaReady: Promise<void> | null = null;
+
+function getDatabase(): Client | null {
+  if (!process.env.TURSO_URL || !process.env.TURSO_AUTH_TOKEN) return null;
+  if (!database) {
+    database = createClient({
+      url: process.env.TURSO_URL,
+      authToken: process.env.TURSO_AUTH_TOKEN,
+    });
+  }
+  return database;
+}
+
+async function ensureSchema(db: Client): Promise<void> {
+  if (!schemaReady) {
+    schemaReady = db.execute(`CREATE TABLE IF NOT EXISTS paidvidz_auth_challenges (
+      nonce_hash TEXT PRIMARY KEY,
+      address TEXT NOT NULL,
+      network TEXT NOT NULL,
+      audience TEXT NOT NULL,
+      origin TEXT NOT NULL,
+      issued_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      consumed_at INTEGER
+    )`).then(() => undefined).catch((error) => {
+      schemaReady = null;
+      throw error;
+    });
+  }
+  await schemaReady;
+}
 
 function clean(value: unknown, max = 500): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
 }
 
-function youtubeId(value: string): string | null {
-  if (VIDEO_ID.test(value)) return value;
-  try {
-    const url = new URL(value);
-    const host = url.hostname.toLowerCase();
-    if (!['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'].includes(host)) return null;
-    const fromQuery = url.searchParams.get('v');
-    if (fromQuery && VIDEO_ID.test(fromQuery)) return fromQuery;
-    const match = url.pathname.match(/^\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{11})\/?$/);
-    if (match) return match[1];
-    if (host === 'youtu.be') {
-      const id = url.pathname.split('/').filter(Boolean)[0];
-      if (id && VIDEO_ID.test(id)) return id;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function exactAppOrigin(req: Request, res: Response): boolean {
+  if (req.get('origin') !== APP_ORIGIN || !APP_ORIGIN.startsWith('https://')) {
+    res.status(403).json({ error: 'untrusted_origin' });
+    return false;
+  }
+  return true;
+}
+
+function base58Encode(bytes: Uint8Array): string {
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) + BigInt(byte);
+  let output = '';
+  while (value > 0n) {
+    output = BASE58_ALPHABET[Number(value % 58n)] + output;
+    value /= 58n;
+  }
+  for (const byte of bytes) {
+    if (byte !== 0) break;
+    output = `1${output}`;
+  }
+  return output;
+}
+
+function pubkeyToAddress(pubkey: Uint8Array, network: 'mainnet' | 'testnet'): string {
+  if (pubkey.length !== 33 && pubkey.length !== 65) throw new Error('invalid_public_key');
+  const version = network === 'mainnet' ? VERSION_MAINNET : VERSION_TESTNET;
+  const versionBytes = Uint8Array.of((version >>> 8) & 0xff, version & 0xff);
+  const payload = concatBytes(versionBytes, ripemd160(sha256(pubkey)));
+  const checksum = sha256(sha256(payload)).slice(0, 4);
+  return base58Encode(concatBytes(payload, checksum));
+}
+
+function buildChallengeMessage(challenge: {
+  audience: string;
+  origin: string;
+  chain: 'ZeroChain';
+  network: 'mainnet' | 'testnet';
+  address: string;
+  nonce: string;
+  issuedAt: number;
+  expiresAt: number;
+}): string {
+  return [
+    'ALTYNZ_WALLET_AUTH/v1',
+    `audience:${challenge.audience}`,
+    `origin:${challenge.origin}`,
+    `chain:${challenge.chain}`,
+    `network:${challenge.network}`,
+    `address:${challenge.address}`,
+    `nonce:${challenge.nonce}`,
+    `issuedAt:${Math.floor(challenge.issuedAt)}`,
+    `expiresAt:${Math.floor(challenge.expiresAt)}`,
+  ].join('\n');
+}
+
+function parseCookie(req: Request, name: string): string | null {
+  const header = req.headers.cookie || '';
+  for (const part of header.split(';')) {
+    const separator = part.indexOf('=');
+    if (separator < 0) continue;
+    if (part.slice(0, separator).trim() === name) {
+      return decodeURIComponent(part.slice(separator + 1).trim());
     }
+  }
+  return null;
+}
+
+type AuthSession = { address: string; network: 'mainnet' | 'testnet'; exp: number };
+
+function sessionSecret(): string | null {
+  const secret = process.env.PAIDVIDZ_SESSION_SECRET;
+  return secret && secret.length >= 32 ? secret : null;
+}
+
+function createSessionToken(address: string, network: 'mainnet' | 'testnet', now: number): string {
+  const secret = sessionSecret();
+  if (!secret) throw new Error('session_secret_not_configured');
+  const payload = Buffer.from(JSON.stringify({
+    address,
+    network,
+    iat: now,
+    exp: now + SESSION_TTL_SECONDS * 1000,
+  })).toString('base64url');
+  const signature = createHmac('sha256', secret).update(payload).digest('base64url');
+  return `${payload}.${signature}`;
+}
+
+function readSession(req: Request): AuthSession | null {
+  const token = parseCookie(req, SESSION_COOKIE);
+  const secret = sessionSecret();
+  if (!token || !secret) return null;
+  const [payload, signature, extra] = token.split('.');
+  if (!payload || !signature || extra) return null;
+  const expected = createHmac('sha256', secret).update(payload).digest();
+  let received: Buffer;
+  try {
+    received = Buffer.from(signature, 'base64url');
   } catch {
     return null;
   }
-  return null;
+  if (received.length !== expected.length || !timingSafeEqual(received, expected)) return null;
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Record<string, unknown>;
+    if (typeof decoded.address !== 'string' || decoded.address.length !== 35
+      || (decoded.network !== 'mainnet' && decoded.network !== 'testnet')
+      || typeof decoded.exp !== 'number' || decoded.exp <= Date.now()) return null;
+    return { address: decoded.address, network: decoded.network, exp: decoded.exp };
+  } catch {
+    return null;
+  }
+}
+
+function requireSession(req: Request, res: Response): AuthSession | null {
+  const session = readSession(req);
+  if (!session) {
+    res.status(401).json({ error: 'authentication_required' });
+    return null;
+  }
+  return session;
+}
+
+function setSessionCookie(res: Response, token: string): void {
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${SESSION_TTL_SECONDS}`);
+}
+
+function clearSessionCookie(res: Response): void {
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`);
 }
 
 function orderDto(row: Record<string, unknown>) {
@@ -55,12 +211,190 @@ function orderDto(row: Record<string, unknown>) {
   };
 }
 
-// This endpoint accepts a wallet address supplied by the Bridge client.
-// It is intentionally limited to draft/pending orders: production payment
-// settlement must add a server-verifiable wallet session before activation.
+function youtubeId(value: string): string | null {
+  if (/^[A-Za-z0-9_-]{11}$/.test(value)) return value;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    if (!['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be'].includes(host)) return null;
+    const fromQuery = url.searchParams.get('v');
+    if (fromQuery && /^[A-Za-z0-9_-]{11}$/.test(fromQuery)) return fromQuery;
+    const match = url.pathname.match(/^\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{11})\/?$/);
+    if (match) return match[1];
+    if (host === 'youtu.be') {
+      const id = url.pathname.split('/').filter(Boolean)[0];
+      if (id && /^[A-Za-z0-9_-]{11}$/.test(id)) return id;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+paidVidzAuthRouter.post('/challenge', async (req, res) => {
+  if (!exactAppOrigin(req, res)) return;
+  const db = getDatabase();
+  if (!db) return res.status(503).json({ error: 'shared_turso_not_configured' });
+  if (!sessionSecret()) return res.status(503).json({ error: 'session_secret_not_configured' });
+
+  const address = clean(req.body?.address, 128);
+  const network = req.body?.network;
+  if (address.length !== 35 || (network !== 'mainnet' && network !== 'testnet') || req.body?.chain !== 'ZeroChain') {
+    return res.status(400).json({ error: 'invalid_wallet_session' });
+  }
+
+  const now = Date.now();
+  const expiresAt = now + CHALLENGE_TTL_MS;
+  const nonce = randomBytes(32).toString('base64url');
+  const nonceHash = createHash('sha256').update(nonce).digest('hex');
+  const challengeBase = {
+    audience: 'PaidVidz',
+    origin: APP_ORIGIN,
+    chain: 'ZeroChain' as const,
+    network,
+    address,
+    nonce,
+    issuedAt: now,
+    expiresAt,
+  };
+  const challenge = { ...challengeBase, message: buildChallengeMessage(challengeBase) };
+
+  try {
+    await ensureSchema(db);
+    await db.execute({
+      sql: `INSERT INTO paidvidz_auth_challenges
+        (nonce_hash, address, network, audience, origin, issued_at, expires_at, consumed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+      args: [nonceHash, address, network, challenge.audience, challenge.origin, now, expiresAt],
+    });
+    return res.status(201).json({ challenge });
+  } catch (error) {
+    console.error('[paidvidz auth challenge] failed:', error);
+    return res.status(503).json({ error: 'auth_storage_unavailable' });
+  }
+});
+
+paidVidzAuthRouter.post('/verify', async (req, res) => {
+  if (!exactAppOrigin(req, res)) return;
+  const db = getDatabase();
+  if (!db) return res.status(503).json({ error: 'shared_turso_not_configured' });
+  if (!sessionSecret()) return res.status(503).json({ error: 'session_secret_not_configured' });
+
+  const body = req.body;
+  if (!isRecord(body) || !isRecord(body.challenge)) return res.status(400).json({ error: 'invalid_verification_payload' });
+  const challenge = body.challenge;
+  const address = clean(challenge.address, 128);
+  const network = challenge.network;
+  const audience = clean(challenge.audience, 64);
+  const origin = clean(challenge.origin, 256);
+  const nonce = clean(challenge.nonce, 128);
+  const issuedAt = Number(challenge.issuedAt);
+  const expiresAt = Number(challenge.expiresAt);
+  const signature = clean(body.signature, 256);
+  const pubkeyHex = clean(body.pubkey, 160);
+
+  if (address.length !== 35 || (network !== 'mainnet' && network !== 'testnet')
+    || audience !== 'PaidVidz' || origin !== APP_ORIGIN || challenge.chain !== 'ZeroChain'
+    || !/^[A-Za-z0-9_-]{43}$/.test(nonce)
+    || !Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt)
+    || expiresAt <= Date.now() || issuedAt > Date.now() + CLOCK_SKEW_MS
+    || expiresAt <= issuedAt || expiresAt - issuedAt > CHALLENGE_TTL_MS
+    || !/^[0-9a-f]{128}$/i.test(signature)
+    || !/^(?:[0-9a-f]{66}|[0-9a-f]{130})$/i.test(pubkeyHex)) {
+    return res.status(400).json({ error: 'invalid_or_expired_challenge' });
+  }
+
+  const canonical = buildChallengeMessage({
+    audience,
+    origin,
+    chain: 'ZeroChain',
+    network,
+    address,
+    nonce,
+    issuedAt,
+    expiresAt,
+  });
+  if (challenge.message !== canonical) return res.status(400).json({ error: 'challenge_message_mismatch' });
+
+  let pubkey: Uint8Array;
+  try {
+    pubkey = hexToBytes(pubkeyHex);
+  } catch {
+    return res.status(400).json({ error: 'invalid_public_key' });
+  }
+
+  const digest = sha256(utf8ToBytes(canonical));
+  if (!secp.verify(signature, digest, pubkey)) return res.status(403).json({ error: 'invalid_wallet_signature' });
+  if (pubkeyToAddress(pubkey, network) !== address) return res.status(403).json({ error: 'wallet_address_mismatch' });
+
+  const nonceHash = createHash('sha256').update(nonce).digest('hex');
+  const tx = await db.transaction('write');
+  const now = Date.now();
+  try {
+    const stored = await tx.execute({
+      sql: `SELECT address, network, audience, origin, issued_at, expires_at, consumed_at
+        FROM paidvidz_auth_challenges WHERE nonce_hash = ? LIMIT 1`,
+      args: [nonceHash],
+    });
+    if (!stored.rows.length) {
+      await tx.rollback();
+      return res.status(409).json({ error: 'challenge_not_found_or_already_used' });
+    }
+    const row = stored.rows[0] as Record<string, unknown>;
+    if (row.consumed_at !== null
+      || String(row.address) !== address
+      || String(row.network) !== network
+      || String(row.audience) !== audience
+      || String(row.origin) !== origin
+      || Number(row.issued_at) !== issuedAt
+      || Number(row.expires_at) !== expiresAt
+      || Number(row.expires_at) <= now) {
+      await tx.rollback();
+      return res.status(409).json({ error: 'challenge_not_found_or_already_used' });
+    }
+
+    const consumed = await tx.execute({
+      sql: `UPDATE paidvidz_auth_challenges SET consumed_at = ?
+        WHERE nonce_hash = ? AND consumed_at IS NULL AND expires_at > ?`,
+      args: [now, nonceHash, now],
+    });
+    if (consumed.rowsAffected !== 1) {
+      await tx.rollback();
+      return res.status(409).json({ error: 'challenge_already_used' });
+    }
+    await tx.commit();
+  } catch (error) {
+    await tx.rollback();
+    console.error('[paidvidz auth verify] failed:', error);
+    return res.status(503).json({ error: 'auth_storage_unavailable' });
+  }
+
+  try {
+    const token = createSessionToken(address, network, now);
+    setSessionCookie(res, token);
+    return res.json({ session: { address, network, chain: 'ZeroChain' } });
+  } catch (error) {
+    console.error('[paidvidz auth session] failed:', error);
+    return res.status(503).json({ error: 'session_secret_not_configured' });
+  }
+});
+
+paidVidzAuthRouter.get('/session', (req, res) => {
+  const session = readSession(req);
+  return res.json({ session: session ? { address: session.address, network: session.network, chain: 'ZeroChain' } : null });
+});
+
+paidVidzAuthRouter.post('/logout', (req, res) => {
+  if (!exactAppOrigin(req, res)) return;
+  clearSessionCookie(res);
+  return res.json({ ok: true });
+});
+
 paidVidzRouter.get('/orders', async (req, res) => {
-  const address = clean(req.query.address, 128);
-  if (!address) return res.status(400).json({ error: 'wallet_address_required' });
+  const session = requireSession(req, res);
+  if (!session) return;
+  const db = getDatabase();
+  if (!db) return res.status(503).json({ error: 'shared_turso_not_configured' });
   try {
     const result = await db.execute({
       sql: `SELECT v.id AS video_id, v.title, v.video_url, v.provider_video_id,
@@ -72,7 +406,7 @@ paidVidzRouter.get('/orders', async (req, res) => {
         LEFT JOIN ad_order_details d ON d.order_id = o.id
         WHERE o.advertiser_user_id = ?
         ORDER BY o.created_at DESC LIMIT 100`,
-      args: [address],
+      args: [session.address],
     });
     return res.json({ orders: result.rows.map((row) => orderDto(row as Record<string, unknown>)) });
   } catch (error) {
@@ -82,7 +416,12 @@ paidVidzRouter.get('/orders', async (req, res) => {
 });
 
 paidVidzRouter.post('/orders', async (req, res) => {
-  const address = clean(req.body?.advertiserAddress, 128);
+  if (!exactAppOrigin(req, res)) return;
+  const session = requireSession(req, res);
+  if (!session) return;
+  const db = getDatabase();
+  if (!db) return res.status(503).json({ error: 'shared_turso_not_configured' });
+
   const title = clean(req.body?.title, 80);
   const videoUrl = clean(req.body?.videoUrl, 500);
   const impressions = Number(req.body?.impressions);
@@ -91,7 +430,6 @@ paidVidzRouter.post('/orders', async (req, res) => {
   const pricePerThousandUsdCents = Number(process.env.PAIDVIDZ_PRICE_PER_1000_IMPRESSIONS_USD_CENTS);
   const currency = clean(process.env.PAIDVIDZ_PAYMENT_CURRENCY, 16);
 
-  if (!address || address.length !== 35) return res.status(400).json({ error: 'invalid_wallet_address' });
   if (!title) return res.status(400).json({ error: 'title_required' });
   if (!videoId) return res.status(400).json({ error: 'valid_youtube_url_required' });
   if (!IMPRESSION_PLANS.has(impressions)) return res.status(400).json({ error: 'unsupported_impression_plan' });
@@ -105,13 +443,13 @@ paidVidzRouter.post('/orders', async (req, res) => {
 
   const tx = await db.transaction('write');
   const now = Date.now();
-  const videoRecordId = randomUUID();
-  const orderId = randomUUID();
+  const videoRecordId = randomBytes(16).toString('hex');
+  const orderId = randomBytes(16).toString('hex');
   try {
     const existing = await tx.execute({
       sql: `SELECT v.id AS video_id, v.title, v.video_url, v.provider_video_id,
           v.placement, v.status AS video_status, v.created_at,
-          o.id, o.impressions_ordered, o.impressions_served, o.status AS order_status,
+          o.id, o.advertiser_user_id, o.impressions_ordered, o.impressions_served, o.status AS order_status,
           d.payment_status, d.price_minor, d.currency
         FROM ad_videos v INNER JOIN ad_orders o ON o.video_id = v.id
         INNER JOIN ad_order_details d ON d.order_id = o.id
@@ -119,8 +457,10 @@ paidVidzRouter.post('/orders', async (req, res) => {
       args: [idempotencyKey],
     });
     if (existing.rows.length) {
+      const row = existing.rows[0] as Record<string, unknown>;
       await tx.commit();
-      return res.json({ order: orderDto(existing.rows[0] as Record<string, unknown>), reused: true });
+      if (String(row.advertiser_user_id) !== session.address) return res.status(409).json({ error: 'idempotency_key_already_used' });
+      return res.json({ order: orderDto(row), reused: true });
     }
 
     await tx.execute({
@@ -129,14 +469,14 @@ paidVidzRouter.post('/orders', async (req, res) => {
          author_name, advertiser_user_id, placement, status, created_at, updated_at)
         VALUES (?, ?, ?, 'youtube', ?, ?, ?, ?, 'runner_top', 'pending_review', ?, ?)`,
       args: [videoRecordId, title, `https://www.youtube.com/embed/${videoId}?autoplay=1&mute=1&controls=0&loop=1&playlist=${videoId}&playsinline=1&rel=0`,
-        videoId, address, address.slice(0, 8) + '…' + address.slice(-6), address, now, now],
+        videoId, session.address, session.address.slice(0, 8) + '…' + session.address.slice(-6), session.address, now, now],
     });
     await tx.execute({
       sql: `INSERT INTO ad_orders
         (id, video_id, advertiser_user_id, impressions_ordered, impressions_served,
          starts_at, ends_at, status, created_at, updated_at)
         VALUES (?, ?, ?, ?, 0, NULL, NULL, 'pending_payment', ?, ?)`,
-      args: [orderId, videoRecordId, address, impressions, now, now],
+      args: [orderId, videoRecordId, session.address, impressions, now, now],
     });
     await tx.execute({
       sql: `INSERT INTO ad_order_details

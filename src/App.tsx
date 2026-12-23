@@ -257,7 +257,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
 
           {activeView === 'payments' && (
             <section className="cabinet-card">
-              <div className="card-heading"><div><h2>Campaign payments</h2><p>Order totals and current payment state</p></div><strong className="payment-total">{moneyLabel(totalSpend, orders[0]?.currency || 'USD')}</strong></div>
+              <div className="card-heading"><div><h2>Campaign payments</h2><p>Order totals and current payment state</p></div><strong className="payment-total">{moneyLabel(totalSpend, orders[0]?.currency || 'USD')} total order value</strong></div>
               {!orders.length && !loading ? <div className="cabinet-empty"><h3>No payments yet</h3><p>Payment records will appear after you submit a campaign.</p></div> : (
                 <div className="campaign-table-wrap"><table className="campaign-table"><thead><tr><th>Campaign</th><th>Order amount</th><th>Payment status</th><th>Created</th></tr></thead><tbody>
                   {orders.map((order) => <tr key={order.id}><td><div className="campaign-name">{order.title}</div><div className="campaign-sub">Order {order.id.slice(0, 8)}</div></td><td>{moneyLabel(order.priceMinor, order.currency)}</td><td><span className={`campaign-status ${order.paymentStatus === 'confirmed' ? 'is-active' : 'is-pending'}`}>{order.paymentStatus.replaceAll('_', ' ')}</span></td><td>{new Date(order.createdAt).toLocaleDateString()}</td></tr>)}

@@ -159,7 +159,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
                   <div className="order-meta">
                     <span>Delivered: {numberLabel(order.impressionsServed)} / {numberLabel(order.impressionsOrdered)}</span>
                     <span>Payment: {order.paymentStatus}</span>
-                    {order.priceMinor > 0 && <span>Price: {tokenLabel(order.priceMinor, order.currency)}</span>}
+                    {order.priceMinor > 0 && <span>Price: {moneyLabel(order.priceMinor, order.currency)}</span>}
                   </div>
                   <a className="order-video-link" href={`https://www.youtube.com/watch?v=${order.providerVideoId}`} target="_blank" rel="noreferrer">Open submitted video ↗</a>
                 </article>

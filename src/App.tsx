@@ -17,6 +17,14 @@ type AdvertiserOrder = {
   createdAt: number;
 };
 
+type CampaignEvent = {
+  type: string;
+  fromStatus: string | null;
+  toStatus: string | null;
+  actor: string;
+  createdAt: number;
+};
+
 type ApiResponse<T> = T & { error?: string; message?: string };
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -50,7 +58,10 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
   const [title, setTitle] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
   const [impressions, setImpressions] = useState(1000);
-  const [activeView, setActiveView] = useState<'overview' | 'campaigns' | 'create' | 'payments'>('overview');
+  const [activeView, setActiveView] = useState<'overview' | 'campaigns' | 'create' | 'payments' | 'detail'>('overview');
+  const [selectedOrder, setSelectedOrder] = useState<AdvertiserOrder | null>(null);
+  const [campaignEvents, setCampaignEvents] = useState<CampaignEvent[]>([]);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -70,6 +81,23 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
   }
 
   useEffect(() => { void loadOrders(); }, [advertiserAddress]);
+
+  async function openOrder(order: AdvertiserOrder) {
+    setSelectedOrder(order);
+    setCampaignEvents([]);
+    setActiveView('detail');
+    setDetailLoading(true);
+    setError('');
+    try {
+      const detail = await api<{ order: AdvertiserOrder; events: CampaignEvent[] }>(`/api/advertiser/orders/${encodeURIComponent(order.id)}`);
+      setSelectedOrder(detail.order);
+      setCampaignEvents(detail.events);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not load campaign details');
+    } finally {
+      setDetailLoading(false);
+    }
+  }
 
   const totalOrdered = orders.reduce((sum, order) => sum + order.impressionsOrdered, 0);
   const totalDelivered = orders.reduce((sum, order) => sum + order.impressionsServed, 0);
@@ -144,7 +172,10 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
                 <td>{numberLabel(order.impressionsOrdered)}</td>
                 <td>{numberLabel(order.impressionsServed)}</td>
                 <td>{moneyLabel(order.priceMinor, order.currency)}</td>
-                <td><a className="table-link" href={`https://www.youtube.com/watch?v=${order.providerVideoId}`} target="_blank" rel="noreferrer">Open video ↗</a></td>
+                <td>
+                  <button className="table-link detail-link" type="button" onClick={() => void openOrder(order)}>Details</button>
+                  <a className="table-link" href={`https://www.youtube.com/watch?v=${order.providerVideoId}`} target="_blank" rel="noreferrer">Video ↗</a>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -191,8 +222,8 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
           <div className="page-heading">
             <div>
               <div className="page-kicker">ADVERTISER WORKSPACE</div>
-              <h1>{activeView === 'overview' ? 'Overview' : activeView === 'campaigns' ? 'Campaigns' : activeView === 'create' ? 'Create campaign' : 'Payments'}</h1>
-              <p>{activeView === 'overview' ? 'Track your video campaigns and audience reach.' : activeView === 'campaigns' ? 'Manage submitted videos and monitor delivery.' : activeView === 'create' ? 'Set up a video placement in the ZeroMiner ecosystem.' : 'Review campaign budgets and payment status.'}</p>
+              <h1>{activeView === 'overview' ? 'Overview' : activeView === 'campaigns' ? 'Campaigns' : activeView === 'create' ? 'Create campaign' : activeView === 'payments' ? 'Payments' : selectedOrder?.title || 'Campaign details'}</h1>
+              <p>{activeView === 'overview' ? 'Track your video campaigns and audience reach.' : activeView === 'campaigns' ? 'Manage submitted videos and monitor delivery.' : activeView === 'create' ? 'Set up a video placement in the ZeroMiner ecosystem.' : activeView === 'payments' ? 'Review campaign budgets and payment status.' : 'Review campaign status, delivery and activity history.'}</p>
             </div>
             {activeView !== 'create' && <button className="cabinet-button primary" type="button" onClick={() => { setActiveView('create'); setError(''); setNotice(''); }}>＋ New campaign</button>}
           </div>
@@ -228,6 +259,41 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
             <section className="cabinet-card">
               <div className="card-heading"><div><h2>All campaigns</h2><p>{orders.length} submitted {orders.length === 1 ? 'campaign' : 'campaigns'}</p></div></div>
               <CampaignRows items={orders} />
+            </section>
+          )}
+
+          {activeView === 'detail' && selectedOrder && (
+            <section className="campaign-detail-grid">
+              <article className="cabinet-card">
+                <div className="card-heading"><div><h2>Campaign overview</h2><p>Order {selectedOrder.id}</p></div><button className="text-button" type="button" onClick={() => setActiveView('campaigns')}>← All campaigns</button></div>
+                {detailLoading ? <div className="cabinet-empty">Loading campaign details…</div> : (
+                  <>
+                    <div className="detail-metrics">
+                      <div><span>Status</span><strong>{campaignStatus(selectedOrder)}</strong></div>
+                      <div><span>Ordered</span><strong>{numberLabel(selectedOrder.impressionsOrdered)}</strong></div>
+                      <div><span>Delivered</span><strong>{numberLabel(selectedOrder.impressionsServed)}</strong></div>
+                      <div><span>Order value</span><strong>{moneyLabel(selectedOrder.priceMinor, selectedOrder.currency)}</strong></div>
+                    </div>
+                    <div className="estimate-line"><span>Moderation</span><strong>{selectedOrder.videoStatus.replaceAll('_', ' ')}</strong></div>
+                    <div className="estimate-line"><span>Payment</span><strong>{selectedOrder.paymentStatus.replaceAll('_', ' ')}</strong></div>
+                    <div className="estimate-line"><span>Delivery</span><strong>{selectedOrder.orderStatus.replaceAll('_', ' ')}</strong></div>
+                    <p className="payment-disclaimer">An order is eligible for delivery only after moderation approval and server-verified payment. Order value is not the same as money spent.</p>
+                  </>
+                )}
+              </article>
+              <article className="cabinet-card">
+                <div className="card-heading"><div><h2>Activity history</h2><p>Recorded campaign events</p></div></div>
+                {detailLoading ? <div className="cabinet-empty">Loading activity…</div> : campaignEvents.length ? (
+                  <ol className="campaign-timeline">
+                    {campaignEvents.map((event, index) => (
+                      <li key={`${event.type}-${event.createdAt}-${index}`}>
+                        <span className="timeline-dot" />
+                        <div><strong>{event.type.replaceAll('.', ' ').replaceAll('_', ' ')}</strong><small>{event.toStatus ? `Status: ${event.toStatus.replaceAll('_', ' ')}` : 'Campaign created'} · {new Date(event.createdAt).toLocaleString()}</small></div>
+                      </li>
+                    ))}
+                  </ol>
+                ) : <div className="cabinet-empty">No activity events recorded yet.</div>}
+              </article>
             </section>
           )}
 

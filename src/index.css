@@ -757,3 +757,5 @@ body {
 .campaign-timeline strong { color:#dce5ee; font-size:11px; font-weight:650; text-transform:capitalize; }
 .campaign-timeline small { color:#718195; font-size:9px; line-height:1.5; }
 @media(max-width:760px) { .campaign-detail-grid { grid-template-columns:1fr; } }
+
+.timeline-reason { margin:2px 0 0; padding:7px 9px; border-left:2px solid #a9272d; border-radius:0 5px 5px 0; background:rgba(169,39,45,.08); color:#b8c2ce; font-size:10px; line-height:1.5; }

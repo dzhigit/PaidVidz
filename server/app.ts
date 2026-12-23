@@ -10,7 +10,7 @@ app.use('/api/advertiser', paidVidzRouter);
 app.get('/api/health', (_req, res) => {
   const configured = Boolean(process.env.TURSO_URL && process.env.TURSO_AUTH_TOKEN);
   const sessionConfigured = Boolean(process.env.PAIDVIDZ_SESSION_SECRET && process.env.PAIDVIDZ_SESSION_SECRET.length >= 32);
-  const moderationConfigured = Boolean(process.env.PAIDVIDZ_MODERATOR_TOKEN && process.env.PAIDVIDZ_MODERATOR_TOKEN.length >= 32);
+  const moderationConfigured = Boolean(process.env.PAIDVIDZ_MODERATOR_WALLETS?.split(/[;,\\n]/).some((entry) => entry.trim()));
   res.json({
     ok: true,
     storage: configured ? 'configured' : 'unavailable',

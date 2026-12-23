@@ -22,6 +22,7 @@ type ApiResponse<T> = T & { error?: string; message?: string };
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
+    credentials: 'include',
     headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
   });
   const data = (await response.json().catch(() => null)) as ApiResponse<T> | null;
@@ -58,7 +59,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
     setLoading(true);
     try {
       const data = await api<{ orders: AdvertiserOrder[] }>(
-        `/api/advertiser/orders?address=${encodeURIComponent(advertiserAddress)}`,
+        `/api/advertiser/orders`,
       );
       setOrders(data.orders);
     } catch (cause) {
@@ -80,7 +81,7 @@ function CabinetApp({ advertiserAddress }: { advertiserAddress: string }) {
         ?? `pv-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const result = await api<{ order: AdvertiserOrder; reused: boolean }>('/api/advertiser/orders', {
         method: 'POST',
-        body: JSON.stringify({ advertiserAddress, title, videoUrl, impressions, idempotencyKey }),
+        body: JSON.stringify({ title, videoUrl, impressions, idempotencyKey }),
       });
       setNotice(result.reused ? 'This order was already submitted.' : 'Order submitted. It is now waiting for moderation and payment verification.');
       setTitle('');
@@ -182,16 +183,81 @@ type WalletSession = {
   chain: 'ZeroChain';
 };
 
+type WalletAuthChallenge = {
+  audience: string;
+  origin: string;
+  chain: 'ZeroChain';
+  network: 'mainnet' | 'testnet';
+  address: string;
+  nonce: string;
+  issuedAt: number;
+  expiresAt: number;
+  message: string;
+};
+
 type WalletBridgeResponse = {
   type: 'ALTYNZ_WALLET_RESPONSE';
   version: 1;
   requestId: string;
   ok: boolean;
   session?: WalletSession;
+  address?: string;
+  network?: 'mainnet' | 'testnet';
+  chain?: 'ZeroChain';
+  signature?: string;
+  pubkey?: string;
   error?: string;
 };
 
 const WALLET_ORIGIN = import.meta.env.VITE_ZEROCHAIN_WALLET_ORIGIN || 'https://altynz.cc';
+
+function requestWalletChallengeSignature(challenge: WalletAuthChallenge): Promise<Pick<WalletBridgeResponse, 'address' | 'network' | 'chain' | 'signature' | 'pubkey'>> {
+  const target = window.opener;
+  if (!target || target.closed) return Promise.reject(new Error('Open PaidVidz from the AltynZ wallet to sign in.'));
+  const id = globalThis.crypto?.randomUUID?.()
+    ?? `paidvidz-sign-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      window.removeEventListener('message', handleMessage);
+      window.clearTimeout(timeout);
+    };
+    const handleMessage = (event: MessageEvent<WalletBridgeResponse>) => {
+      if (event.source !== target || event.origin !== WALLET_ORIGIN) return;
+      const data = event.data;
+      if (!data || data.type !== 'ALTYNZ_WALLET_RESPONSE' || data.version !== 1 || data.requestId !== id) return;
+      cleanup();
+      if (!data.ok) {
+        reject(new Error(data.error || 'Wallet signature request was rejected.'));
+        return;
+      }
+      if (data.address !== challenge.address || data.network !== challenge.network
+        || data.chain !== 'ZeroChain' || !data.signature || !data.pubkey) {
+        reject(new Error('The wallet returned an invalid challenge signature.'));
+        return;
+      }
+      resolve({ address: data.address, network: data.network, chain: data.chain, signature: data.signature, pubkey: data.pubkey });
+    };
+    const timeout = window.setTimeout(() => {
+      cleanup();
+      reject(new Error('Wallet signature request timed out. Try again from the wallet.'));
+    }, 15_000);
+
+    window.addEventListener('message', handleMessage);
+    try {
+      target.postMessage({
+        type: 'ALTYNZ_WALLET_REQUEST',
+        version: 1,
+        requestId: id,
+        method: 'signChallenge',
+        challenge,
+      }, WALLET_ORIGIN);
+    } catch {
+      cleanup();
+      reject(new Error('Could not send the signature request to AltynZ wallet.'));
+    }
+  });
+}
 
 function LandingPage({
   onConnect,
@@ -268,20 +334,77 @@ export default function App() {
   const [error, setError] = useState('');
   const [requestId, setRequestId] = useState('');
 
+  async function authenticateWalletSession(walletSession: WalletSession) {
+    setConnecting(true);
+    setError('');
+    try {
+      const challengeResponse = await fetch('/api/auth/challenge', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(walletSession),
+      });
+      const challengeData = await challengeResponse.json() as { challenge?: WalletAuthChallenge; error?: string };
+      if (!challengeResponse.ok || !challengeData.challenge) {
+        throw new Error(challengeData.error || 'Could not create a wallet authentication challenge.');
+      }
+
+      const proof = await requestWalletChallengeSignature(challengeData.challenge);
+      const verifyResponse = await fetch('/api/auth/verify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          challenge: challengeData.challenge,
+          signature: proof.signature,
+          pubkey: proof.pubkey,
+        }),
+      });
+      const verifyData = await verifyResponse.json() as { session?: WalletSession; error?: string };
+      if (!verifyResponse.ok || !verifyData.session) {
+        throw new Error(verifyData.error || 'Wallet ownership verification failed.');
+      }
+      if (verifyData.session.address !== walletSession.address
+        || verifyData.session.network !== walletSession.network
+        || verifyData.session.chain !== 'ZeroChain') {
+        throw new Error('The server returned a different wallet session.');
+      }
+      setSession(verifyData.session);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Wallet authentication failed.');
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    void fetch('/api/auth/session', { credentials: 'include' })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        const data = await response.json() as { session?: WalletSession | null };
+        return data.session ?? null;
+      })
+      .then((savedSession) => {
+        if (active && savedSession?.address && savedSession.chain === 'ZeroChain') setSession(savedSession);
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
   useEffect(() => {
     if (!requestId) return;
     const handleMessage = (event: MessageEvent<WalletBridgeResponse>) => {
       if (event.source !== window.opener || event.origin !== WALLET_ORIGIN) return;
       const data = event.data;
       if (!data || data.type !== 'ALTYNZ_WALLET_RESPONSE' || data.version !== 1 || data.requestId !== requestId) return;
-      setConnecting(false);
       setRequestId('');
       if (!data.ok || !data.session?.address || data.session.chain !== 'ZeroChain') {
+        setConnecting(false);
         setError(data.error || 'AltynZ wallet did not authorize this session.');
         return;
       }
-      setSession(data.session);
-      setError('');
+      void authenticateWalletSession(data.session);
     };
     window.addEventListener('message', handleMessage);
     const timeout = window.setTimeout(() => {

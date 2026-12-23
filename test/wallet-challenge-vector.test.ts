@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import testCase from 'node:test';
-import { buildChallengeMessage } from '../server/paidvidz.js';
+import { buildChallengeMessage, pubkeyToAddress } from '../server/paidvidz.js';
 
 testCase('matches the shared AltynZ Wallet canonical challenge message vector', () => {
   const challenge = {

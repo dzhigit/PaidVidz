@@ -286,19 +286,20 @@ function requireSession(req: Request, res: Response): AuthSession | null {
   return session;
 }
 
-function requireModerator(req: Request, res: Response): boolean {
-  const secret = process.env.PAIDVIDZ_MODERATOR_TOKEN;
-  if (!secret || secret.length < 32) {
-    res.status(503).json({ error: 'moderation_not_configured' });
-    return false;
+function moderatorWalletAllowed(session: AuthSession): boolean {
+  const configured = process.env.PAIDVIDZ_MODERATOR_WALLETS || '';
+  const identity = `${session.chain}:${session.network}:${session.address}`;
+  return configured.split(/[;,\\n]/).map((entry) => entry.trim()).filter(Boolean).includes(identity);
+}
+
+function requireModerator(req: Request, res: Response): AuthSession | null {
+  const session = requireSession(req, res);
+  if (!session) return null;
+  if (!moderatorWalletAllowed(session)) {
+    res.status(403).json({ error: 'moderator_access_required' });
+    return null;
   }
-  const expected = Buffer.from(`Bearer ${secret}`);
-  const provided = Buffer.from(req.get('authorization') || '');
-  if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
-    res.status(401).json({ error: 'moderator_authentication_required' });
-    return false;
-  }
-  return true;
+  return session;
 }
 
 function setSessionCookie(res: Response, token: string): void {
@@ -507,8 +508,15 @@ paidVidzAuthRouter.post('/logout', (req, res) => {
   return res.json({ ok: true });
 });
 
+paidVidzRouter.get('/moderation/session', (req, res) => {
+  const session = readSession(req);
+  if (!session || !moderatorWalletAllowed(session)) return res.json({ moderator: false });
+  return res.json({ moderator: true, identity: { address: session.address, chain: session.chain, network: session.network } });
+});
+
 paidVidzRouter.get('/moderation/queue', async (req, res) => {
-  if (!exactAppOrigin(req, res) || !requireModerator(req, res)) return;
+  const moderator = requireModerator(req, res);
+  if (!moderator) return;
   const db = getDatabase();
   if (!db) return res.status(503).json({ error: 'shared_turso_not_configured' });
   try {
@@ -550,7 +558,9 @@ paidVidzRouter.get('/moderation/queue', async (req, res) => {
 });
 
 paidVidzRouter.post('/moderation/orders/:orderId/review', async (req, res) => {
-  if (!exactAppOrigin(req, res) || !requireModerator(req, res)) return;
+  if (!exactAppOrigin(req, res)) return;
+  const moderator = requireModerator(req, res);
+  if (!moderator) return;
   const decision = clean(req.body?.decision, 16);
   const reason = clean(req.body?.reason, 500);
   if (decision !== 'approve' && decision !== 'reject') {
@@ -589,7 +599,7 @@ paidVidzRouter.post('/moderation/orders/:orderId/review', async (req, res) => {
     const approved = decision === 'approve';
     const videoStatus = approved ? 'active' : 'rejected';
     const orderStatus = approved ? 'pending_payment' : 'rejected';
-    const actorId = clean(process.env.PAIDVIDZ_MODERATOR_ID, 80) || 'moderator';
+    const actorId = `${moderator.chain}:${moderator.address}`;
     await tx.execute({
       sql: `UPDATE ad_videos SET status = ?, updated_at = ?
         WHERE id = ? AND status = 'pending_review'`,

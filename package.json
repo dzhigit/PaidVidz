@@ -1,5 +1,5 @@
 {
-  "name": "ads-cabinet-demo",
+  "name": "paidvidz",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -8,14 +8,16 @@
     "dev:api": "tsx watch server.ts",
     "dev:web": "vite",
     "build": "vite build",
-    "start": "tsx server.ts",
-    "db:init": "tsx server.ts"
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json",
+    "start": "tsx server.ts"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
     "express": "^4.21.2",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "@noble/hashes": "1.8.2",
+    "@noble/secp256k1": "2.2.3"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",

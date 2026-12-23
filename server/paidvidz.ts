@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { createClient, type Client } from '@libsql/client';
+import { createClient } from '@libsql/client';
 import { hmac } from '@noble/hashes/hmac';
 import { ripemd160 } from '@noble/hashes/ripemd160';
 import { sha256 } from '@noble/hashes/sha256';
@@ -22,10 +22,12 @@ const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvw
 const VERSION_MAINNET = 0x1cb8;
 const VERSION_TESTNET = 0x2098;
 
-let database: Client | null = null;
+type DatabaseClient = ReturnType<typeof createClient>;
+
+let database: DatabaseClient | null = null;
 let schemaReady: Promise<void> | null = null;
 
-function getDatabase(): Client | null {
+function getDatabase(): DatabaseClient | null {
   const url = process.env.TURSO_URL;
   const authToken = process.env.TURSO_AUTH_TOKEN;
   if (!url || !authToken) return null;
@@ -35,7 +37,7 @@ function getDatabase(): Client | null {
   return database;
 }
 
-async function ensureSchema(db: Client): Promise<void> {
+async function ensureSchema(db: DatabaseClient): Promise<void> {
   if (!schemaReady) {
     schemaReady = (async () => {
       await db.execute(`CREATE TABLE IF NOT EXISTS paidvidz_auth_challenges (
@@ -447,7 +449,7 @@ paidVidzAuthRouter.post('/verify', async (req, res) => {
 
   const nonceHash = createHash('sha256').update(nonce).digest('hex');
   const now = Date.now();
-  let tx: Awaited<ReturnType<Client['transaction']>> | null = null;
+  let tx: Awaited<ReturnType<DatabaseClient['transaction']>> | null = null;
   try {
     tx = await db.transaction('write');
     const stored = await tx.execute({

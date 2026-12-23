@@ -501,6 +501,7 @@ paidVidzRouter.get('/orders/:orderId', async (req, res) => {
   if (!orderId) return res.status(400).json({ error: 'invalid_order_id' });
 
   try {
+    await ensureSchema(db);
     const result = await db.execute({
       sql: `SELECT v.id AS video_id, v.title, v.video_url, v.provider_video_id,
           v.placement, v.status AS video_status, v.created_at,
@@ -596,6 +597,7 @@ paidVidzRouter.post('/orders', async (req, res) => {
   const orderId = randomBytes(16).toString('hex');
   let tx: Awaited<ReturnType<Client['transaction']>> | null = null;
   try {
+    await ensureSchema(db);
     tx = await db.transaction('write');
     const existing = await tx.execute({
       sql: `SELECT v.id AS video_id, v.title, v.video_url, v.provider_video_id,

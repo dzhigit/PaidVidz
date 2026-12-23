@@ -286,6 +286,21 @@ function requireSession(req: Request, res: Response): AuthSession | null {
   return session;
 }
 
+function requireModerator(req: Request, res: Response): boolean {
+  const secret = process.env.PAIDVIDZ_MODERATOR_TOKEN;
+  if (!secret || secret.length < 32) {
+    res.status(503).json({ error: 'moderation_not_configured' });
+    return false;
+  }
+  const expected = Buffer.from(`Bearer ${secret}`);
+  const provided = Buffer.from(req.get('authorization') || '');
+  if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+    res.status(401).json({ error: 'moderator_authentication_required' });
+    return false;
+  }
+  return true;
+}
+
 function setSessionCookie(res: Response, token: string): void {
   res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${SESSION_TTL_SECONDS}`);
 }
@@ -490,6 +505,124 @@ paidVidzAuthRouter.post('/logout', (req, res) => {
   if (!exactAppOrigin(req, res)) return;
   clearSessionCookie(res);
   return res.json({ ok: true });
+});
+
+paidVidzRouter.get('/moderation/queue', async (req, res) => {
+  if (!exactAppOrigin(req, res) || !requireModerator(req, res)) return;
+  const db = getDatabase();
+  if (!db) return res.status(503).json({ error: 'shared_turso_not_configured' });
+  try {
+    await ensureSchema(db);
+    const result = await db.execute({
+      sql: `SELECT v.id AS video_id, v.title, v.video_url, v.provider_video_id,
+          v.status AS video_status, v.created_at, v.author_name,
+          o.id, o.advertiser_user_id, o.impressions_ordered, o.status AS order_status,
+          d.payment_status, d.price_minor, d.currency
+        FROM ad_videos v
+        INNER JOIN ad_orders o ON o.video_id = v.id
+        LEFT JOIN ad_order_details d ON d.order_id = o.id
+        WHERE v.status = 'pending_review' AND o.status = 'pending_review'
+        ORDER BY o.created_at ASC LIMIT 100`,
+    });
+    return res.json({
+      campaigns: result.rows.map((row) => {
+        const item = row as Record<string, unknown>;
+        return {
+          orderId: String(item.id),
+          videoId: String(item.video_id),
+          title: String(item.title),
+          videoUrl: String(item.video_url),
+          providerVideoId: String(item.provider_video_id ?? ''),
+          advertiserAddress: String(item.advertiser_user_id),
+          advertiserLabel: String(item.author_name),
+          impressionsOrdered: Number(item.impressions_ordered),
+          priceMinor: Number(item.price_minor),
+          currency: String(item.currency),
+          paymentStatus: String(item.payment_status),
+          submittedAt: Number(item.created_at),
+        };
+      }),
+    });
+  } catch (error) {
+    console.error('[paidvidz moderation queue] failed:', error);
+    return res.status(503).json({ error: 'shared_ads_storage_unavailable' });
+  }
+});
+
+paidVidzRouter.post('/moderation/orders/:orderId/review', async (req, res) => {
+  if (!exactAppOrigin(req, res) || !requireModerator(req, res)) return;
+  const decision = clean(req.body?.decision, 16);
+  const reason = clean(req.body?.reason, 500);
+  if (decision !== 'approve' && decision !== 'reject') {
+    return res.status(400).json({ error: 'moderation_decision_invalid' });
+  }
+  if (decision === 'reject' && !reason) {
+    return res.status(400).json({ error: 'rejection_reason_required' });
+  }
+  const orderId = clean(req.params.orderId, 128);
+  if (!orderId) return res.status(400).json({ error: 'invalid_order_id' });
+  const db = getDatabase();
+  if (!db) return res.status(503).json({ error: 'shared_turso_not_configured' });
+
+  let tx: Awaited<ReturnType<Client['transaction']>> | null = null;
+  try {
+    await ensureSchema(db);
+    tx = await db.transaction('write');
+    const current = await tx.execute({
+      sql: `SELECT v.id AS video_id, v.status AS video_status, o.status AS order_status,
+          o.advertiser_user_id
+        FROM ad_videos v INNER JOIN ad_orders o ON o.video_id = v.id
+        WHERE o.id = ? LIMIT 1`,
+      args: [orderId],
+    });
+    if (!current.rows.length) {
+      await tx.rollback();
+      return res.status(404).json({ error: 'order_not_found' });
+    }
+    const row = current.rows[0] as Record<string, unknown>;
+    if (String(row.video_status) !== 'pending_review' || String(row.order_status) !== 'pending_review') {
+      await tx.rollback();
+      return res.status(409).json({ error: 'campaign_not_pending_review' });
+    }
+
+    const now = Date.now();
+    const approved = decision === 'approve';
+    const videoStatus = approved ? 'active' : 'rejected';
+    const orderStatus = approved ? 'pending_payment' : 'rejected';
+    const actorId = clean(process.env.PAIDVIDZ_MODERATOR_ID, 80) || 'moderator';
+    await tx.execute({
+      sql: `UPDATE ad_videos SET status = ?, updated_at = ?
+        WHERE id = ? AND status = 'pending_review'`,
+      args: [videoStatus, now, String(row.video_id)],
+    });
+    await tx.execute({
+      sql: `UPDATE ad_orders SET status = ?, updated_at = ?
+        WHERE id = ? AND status = 'pending_review'`,
+      args: [orderStatus, now, orderId],
+    });
+    await tx.execute({
+      sql: `INSERT INTO paidvidz_order_events
+        (id, order_id, advertiser_user_id, event_type, from_status, to_status,
+         actor_type, actor_id, details_json, created_at)
+        VALUES (?, ?, ?, ?, 'pending_review', ?, 'moderator', ?, ?, ?)`,
+      args: [
+        randomBytes(16).toString('hex'),
+        orderId,
+        String(row.advertiser_user_id),
+        approved ? 'campaign.moderation.approved' : 'campaign.moderation.rejected',
+        orderStatus,
+        actorId,
+        JSON.stringify({ decision, reason: reason || null, videoStatus }),
+        now,
+      ],
+    });
+    await tx.commit();
+    return res.json({ ok: true, orderId, videoStatus, orderStatus });
+  } catch (error) {
+    if (tx) { try { await tx.rollback(); } catch { /* transaction already closed */ } }
+    console.error('[paidvidz moderation review] failed:', error);
+    return res.status(503).json({ error: 'shared_ads_storage_unavailable' });
+  }
 });
 
 paidVidzRouter.get('/orders/:orderId', async (req, res) => {

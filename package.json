@@ -10,7 +10,8 @@
     "build": "vite build",
     "start": "tsx server.ts",
     "db:init": "tsx server.ts",
-    "test": "tsx --test server/*.test.ts"
+    "test": "tsx --test server/*.test.ts",
+    "typecheck:server": "tsc --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --esModuleInterop --skipLibCheck --strict --types node server/paidvidz.ts server/walletAuth.ts"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",

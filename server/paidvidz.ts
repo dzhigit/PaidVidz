@@ -28,7 +28,7 @@ let database: DatabaseClient | null = null;
 let schemaReady: Promise<void> | null = null;
 
 function getDatabase(): DatabaseClient | null {
-  const url = process.env.TURSO_URL;
+  const url = process.env.TURSO_URL || process.env.TURSO_DATABASE_URL;
   const authToken = process.env.TURSO_AUTH_TOKEN;
   if (!url || !authToken) return null;
   if (!database) {

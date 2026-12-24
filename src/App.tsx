@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 type AdvertiserOrder = {
   id: string;
@@ -519,24 +519,14 @@ type WalletBridgeResponse = {
   error?: string;
 };
 
-const CONFIGURED_WALLET_ORIGIN = import.meta.env.VITE_ZEROCHAIN_WALLET_ORIGIN || '';
+const CONFIGURED_WALLET_ORIGIN = import.meta.env.VITE_ZEROCHAIN_WALLET_ORIGIN?.trim() || '';
 
-function isTrustedWalletOrigin(origin: string): boolean {
-  try {
-    const parsed = new URL(origin);
-    if (parsed.protocol !== 'https:' || parsed.origin !== origin) return false;
-    return origin === CONFIGURED_WALLET_ORIGIN
-      || parsed.hostname === 'zwallet.pages.dev'
-      || parsed.hostname.endsWith('.zwallet.pages.dev')
-      || parsed.hostname === 'altynz.cc';
-  } catch {
-    return false;
-  }
-}
-
-function requestWalletChallengeSignature(challenge: WalletAuthChallenge, walletOrigin: string): Promise<Pick<WalletBridgeResponse, 'address' | 'network' | 'chain' | 'signature' | 'pubkey' | 'publicKey'>> {
-  const target = window.opener;
-  if (!target || target.closed) return Promise.reject(new Error('Open PaidVidz from the AltynZ wallet to sign in.'));
+function requestWalletChallengeSignature(
+  challenge: WalletAuthChallenge,
+  walletOrigin: string,
+  target: Window | null,
+): Promise<Pick<WalletBridgeResponse, 'address' | 'network' | 'chain' | 'signature' | 'pubkey' | 'publicKey'>> {
+  if (!target) return Promise.reject(new Error('AltynZ Wallet popup is not available.'));
   const id = globalThis.crypto?.randomUUID?.()
     ?? `paidvidz-sign-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
@@ -657,6 +647,44 @@ export default function App() {
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState('');
   const [requestId, setRequestId] = useState('');
+  const [walletModalOpen, setWalletModalOpen] = useState(false);
+  const [walletFrameReady, setWalletFrameReady] = useState(false);
+  const walletFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const walletOrigin = CONFIGURED_WALLET_ORIGIN || (
+    window.location.hostname === 'paid-vidz-git-gpt-developer-rashidik-projects.vercel.app'
+      ? 'https://54b439a6.zwallet.pages.dev'
+      : 'https://zwallet.pages.dev'
+  );
+
+  function handleWalletFrameLoad() {
+    const target = walletFrameRef.current?.contentWindow;
+    if (!target) return;
+    setWalletFrameReady(false);
+    const id = globalThis.crypto?.randomUUID?.()
+      ?? `paidvidz-hello-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const cleanup = () => {
+      window.removeEventListener('message', onMessage);
+      window.clearTimeout(timeout);
+    };
+    const onMessage = (event: MessageEvent<unknown>) => {
+      if (event.source !== target || event.origin !== walletOrigin || !event.data || typeof event.data !== 'object') return;
+      const data = event.data as { type?: string; version?: number; requestId?: string; ready?: boolean; error?: string };
+      if (data.type !== 'ALTYNZ_WALLET_READY' || data.version !== 1 || data.requestId !== id) return;
+      cleanup();
+      if (data.ready) setWalletFrameReady(true);
+      else {
+        setConnecting(false);
+        setError(data.error || 'AltynZ Wallet rejected the connection origin.');
+      }
+    };
+    const timeout = window.setTimeout(() => {
+      cleanup();
+      setConnecting(false);
+      setError('AltynZ Wallet did not respond. Check the Wallet preview and try again.');
+    }, 15000);
+    window.addEventListener('message', onMessage);
+    target.postMessage({ type: 'ALTYNZ_WALLET_HELLO', version: 1, requestId: id }, walletOrigin);
+  }
 
   async function authenticateWalletSession(walletSession: WalletSession, walletOrigin: string) {
     setConnecting(true);
@@ -673,7 +701,11 @@ export default function App() {
         throw new Error(challengeData.error || 'Could not create a wallet authentication challenge.');
       }
 
-      const proof = await requestWalletChallengeSignature(challengeData.challenge, walletOrigin);
+      const proof = await requestWalletChallengeSignature(
+        challengeData.challenge,
+        walletOrigin,
+        walletFrameRef.current?.contentWindow ?? null,
+      );
       const verifyResponse = await fetch('/api/auth/verify', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -695,6 +727,9 @@ export default function App() {
         throw new Error('The server returned a different wallet session.');
       }
       setSession(verifyData.session);
+      setWalletModalOpen(false);
+      setWalletFrameReady(false);
+      setRequestId('');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Wallet authentication failed.');
     } finally {
@@ -748,29 +783,24 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!requestId) return;
-    const target = window.opener;
-    const handleMessage = (event: MessageEvent<unknown>) => {
-      if (!target || event.source !== target || !isTrustedWalletOrigin(event.origin)) return;
-      if (typeof event.data !== 'object' || event.data === null) return;
-      const data = event.data as {
-        type?: string;
-        version?: number;
-        requestId?: string;
-        error?: string;
-        ok?: boolean;
-        session?: WalletSession;
-      };
-      if (data.type !== 'ALTYNZ_WALLET_RESPONSE' || data.version !== 1 || data.requestId !== requestId) return;
+    if (!requestId || !walletFrameReady) return;
+    const target = walletFrameRef.current?.contentWindow;
+    if (!target) {
+      setConnecting(false);
+      setError('AltynZ Wallet popup could not be loaded.');
+      return;
+    }
+    const handleMessage = (event: MessageEvent<WalletBridgeResponse>) => {
+      if (event.source !== target || event.origin !== walletOrigin) return;
+      const data = event.data;
+      if (!data || data.type !== 'ALTYNZ_WALLET_RESPONSE' || data.version !== 1 || data.requestId !== requestId) return;
 
       setRequestId('');
       if (!data.ok || !data.session?.address || !data.session.chain) {
         setConnecting(false);
-        setError(data.error || 'AltynZ wallet did not authorize this session.');
+        setError(data.error || 'AltynZ Wallet did not authorize this session.');
         return;
       }
-      // Bind the wallet origin from the response to the opener-bound request.
-      // The wallet independently validates this app's exact origin and window reference.
       void authenticateWalletSession(data.session, event.origin);
     };
 
@@ -778,31 +808,34 @@ export default function App() {
     const timeout = window.setTimeout(() => {
       setConnecting(false);
       setRequestId('');
-      setError('No response from AltynZ Wallet. Check the wallet origin and open PaidVidz from your wallet again.');
-    }, 15000);
+      setError('No response from AltynZ Wallet. Try again.');
+    }, 30000);
+    target.postMessage({
+      type: 'ALTYNZ_WALLET_REQUEST',
+      version: 1,
+      requestId,
+      method: 'getSession',
+    }, walletOrigin);
     return () => {
       window.removeEventListener('message', handleMessage);
       window.clearTimeout(timeout);
     };
-  }, [requestId]);
+  }, [requestId, walletFrameReady]);
 
   function connectWallet() {
     setError('');
-    if (!window.opener || window.opener === window) {
-      setError('Please open PaidVidz from the AltynZ Wallet to connect securely.');
-      return;
-    }
+    setWalletFrameReady(false);
+    setWalletModalOpen(true);
     const id = globalThis.crypto?.randomUUID?.() ?? `paidvidz-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setRequestId(id);
     setConnecting(true);
-    // This is a read-only session request. The wallet checks the exact
-    // PaidVidz origin and opener window before returning any session data.
-    window.opener.postMessage({
-      type: 'ALTYNZ_WALLET_REQUEST',
-      version: 1,
-      requestId: id,
-      method: 'getSession',
-    }, '*');
+  }
+
+  function closeWalletModal() {
+    setWalletModalOpen(false);
+    setWalletFrameReady(false);
+    setRequestId('');
+    setConnecting(false);
   }
 
   async function logoutWalletSession() {
@@ -817,5 +850,46 @@ export default function App() {
   }
 
   if (session) return <CabinetApp advertiserAddress={session.address} onLogout={logoutWalletSession} />;
-  return <LandingPage onConnect={connectWallet} connecting={connecting} error={error} />;
+  return (
+    <>
+      <LandingPage onConnect={connectWallet} connecting={connecting} error={error} />
+      {walletModalOpen && (
+        <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/75 p-3 backdrop-blur-xl sm:p-6">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="Connect AltynZ Wallet"
+            className="relative flex h-[min(760px,94dvh)] w-full max-w-[440px] flex-col overflow-hidden rounded-[30px] border border-white/10 bg-[#080d14] shadow-[0_30px_120px_rgba(0,0,0,.75)]"
+          >
+            <header className="flex shrink-0 items-center justify-between border-b border-white/10 px-5 py-4">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-cyan-200/80">AltynZ Wallet</p>
+                <p className="mt-1 text-xs text-white/45">Secure connection to PaidVidz</p>
+              </div>
+              <button
+                type="button"
+                onClick={closeWalletModal}
+                aria-label="Close wallet popup"
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 text-lg text-white/60 transition hover:bg-white/10 hover:text-white"
+              >
+                ×
+              </button>
+            </header>
+            <iframe
+              ref={walletFrameRef}
+              title="AltynZ Wallet secure connection"
+              src={`${walletOrigin}/bridge/connect?embed=1`}
+              onLoad={handleWalletFrameLoad}
+              allow="publickey-credentials-get *"
+              referrerPolicy="strict-origin"
+              className="min-h-0 w-full flex-1 border-0 bg-[#070b10]"
+            />
+            <footer className="shrink-0 border-t border-white/10 px-5 py-3 text-center text-[10px] text-white/30">
+              Your private keys stay inside AltynZ Wallet.
+            </footer>
+          </section>
+        </div>
+      )}
+    </>
+  );
 }

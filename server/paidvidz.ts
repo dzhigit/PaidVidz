@@ -94,8 +94,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isAllowedAppOrigin(origin: string): boolean {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'https:' || parsed.origin !== origin) return false;
+    const configured = (process.env.PAIDVIDZ_PREVIEW_APP_ORIGINS || '')
+      .split(/[;,\\n]/)
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    return origin === APP_ORIGIN || configured.includes(origin);
+  } catch {
+    return false;
+  }
+}
+
 function exactAppOrigin(req: Request, res: Response): boolean {
-  if (req.get('origin') !== APP_ORIGIN || !APP_ORIGIN.startsWith('https://')) {
+  if (!isAllowedAppOrigin(req.get('origin') || '')) {
     res.status(403).json({ error: 'untrusted_origin' });
     return false;
   }
@@ -374,7 +389,7 @@ paidVidzAuthRouter.post('/challenge', async (req, res) => {
   const nonceHash = createHash('sha256').update(nonce).digest('hex');
   const challengeBase = {
     audience: 'PaidVidz',
-    origin: APP_ORIGIN,
+    origin: req.get('origin') || APP_ORIGIN,
     chain,
     network,
     address,
@@ -421,7 +436,7 @@ paidVidzAuthRouter.post('/verify', async (req, res) => {
   const publicKey = clean(body.publicKey ?? body.pubkey, 1024);
 
   if (!adapter || !adapter.supportsNetwork(network) || !adapter.isValidAddress(address, network)
-    || audience !== 'PaidVidz' || origin !== APP_ORIGIN
+    || audience !== 'PaidVidz' || origin !== (req.get('origin') || '') || !isAllowedAppOrigin(origin)
     || !/^[A-Za-z0-9_-]{43}$/.test(nonce)
     || typeof challenge.issuedAt !== 'number' || typeof challenge.expiresAt !== 'number'
     || !Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt)

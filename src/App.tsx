@@ -750,9 +750,6 @@ export default function App() {
   useEffect(() => {
     if (!requestId) return;
     const target = window.opener;
-    let connectedWalletOrigin: string | null = null;
-    let requestSent = false;
-
     const handleMessage = (event: MessageEvent<unknown>) => {
       if (!target || event.source !== target || !isTrustedWalletOrigin(event.origin)) return;
       if (typeof event.data !== 'object' || event.data === null) return;
@@ -760,36 +757,11 @@ export default function App() {
         type?: string;
         version?: number;
         requestId?: string;
-        ready?: boolean;
         error?: string;
         ok?: boolean;
         session?: WalletSession;
       };
-
-      if (data.type === 'ALTYNZ_WALLET_READY' && data.version === 1 && data.requestId === requestId) {
-        if (connectedWalletOrigin && connectedWalletOrigin !== event.origin) return;
-        if (data.ready !== true) {
-          setRequestId('');
-          setConnecting(false);
-          setError(data.error || 'AltynZ Wallet rejected the application handshake.');
-          return;
-        }
-        connectedWalletOrigin = event.origin;
-        if (requestSent) return;
-        requestSent = true;
-        target.postMessage({
-          type: 'ALTYNZ_WALLET_REQUEST',
-          version: 1,
-          requestId,
-          method: 'getSession',
-        }, connectedWalletOrigin);
-        return;
-      }
-
-      if (event.origin !== connectedWalletOrigin
-        || data.type !== 'ALTYNZ_WALLET_RESPONSE'
-        || data.version !== 1
-        || data.requestId !== requestId) return;
+      if (data.type !== 'ALTYNZ_WALLET_RESPONSE' || data.version !== 1 || data.requestId !== requestId) return;
 
       setRequestId('');
       if (!data.ok || !data.session?.address || !data.session.chain) {
@@ -797,7 +769,9 @@ export default function App() {
         setError(data.error || 'AltynZ wallet did not authorize this session.');
         return;
       }
-      void authenticateWalletSession(data.session, connectedWalletOrigin);
+      // Bind the wallet origin from the response to the opener-bound request.
+      // The wallet independently validates this app's exact origin and window reference.
+      void authenticateWalletSession(data.session, event.origin);
     };
 
     window.addEventListener('message', handleMessage);
@@ -821,12 +795,13 @@ export default function App() {
     const id = globalThis.crypto?.randomUUID?.() ?? `paidvidz-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setRequestId(id);
     setConnecting(true);
-    // The hello contains no wallet data. The wallet replies from its exact origin;
-    // all subsequent requests are sent only to that verified origin.
+    // This is a read-only session request. The wallet checks the exact
+    // PaidVidz origin and opener window before returning any session data.
     window.opener.postMessage({
-      type: 'ALTYNZ_WALLET_HELLO',
+      type: 'ALTYNZ_WALLET_REQUEST',
       version: 1,
       requestId: id,
+      method: 'getSession',
     }, '*');
   }
 

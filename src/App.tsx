@@ -651,9 +651,11 @@ export default function App() {
   const [walletFrameReady, setWalletFrameReady] = useState(false);
   const walletFrameRef = useRef<HTMLIFrameElement | null>(null);
   const walletOrigin = CONFIGURED_WALLET_ORIGIN || (
-    window.location.hostname === 'paid-vidz-git-gpt-developer-rashidik-projects.vercel.app'
-      ? 'https://2cb4c571.zwallet.pages.dev'
-      : 'https://zwallet.pages.dev'
+    window.location.hostname === 'paidvidz.altynz.cc'
+      ? 'https://wallet.altynz.cc'
+      : window.location.hostname === 'paid-vidz-git-gpt-developer-rashidik-projects.vercel.app'
+        ? 'https://2cb4c571.zwallet.pages.dev'
+        : 'https://zwallet.pages.dev'
   );
 
   function handleWalletFrameLoad() {

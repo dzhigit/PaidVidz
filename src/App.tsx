@@ -652,7 +652,7 @@ export default function App() {
   const walletFrameRef = useRef<HTMLIFrameElement | null>(null);
   const walletOrigin = CONFIGURED_WALLET_ORIGIN || (
     window.location.hostname === 'paid-vidz-git-gpt-developer-rashidik-projects.vercel.app'
-      ? 'https://c4324b12.zwallet.pages.dev'
+      ? 'https://218de4a7.zwallet.pages.dev'
       : 'https://zwallet.pages.dev'
   );
 

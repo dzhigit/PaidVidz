@@ -893,7 +893,7 @@ export default function App() {
               title="AltynZ Wallet secure connection"
               src={`${walletOrigin}/bridge/connect?embed=1`}
               onLoad={handleWalletFrameLoad}
-              allow="publickey-credentials-get *"
+              allow="publickey-credentials-get *; storage-access *"
               referrerPolicy="strict-origin"
               className="min-h-0 w-full flex-1 border-0 bg-[#070b10]"
             />

@@ -654,7 +654,7 @@ export default function App() {
   const walletOrigin = CONFIGURED_WALLET_ORIGIN || (
     window.location.hostname === 'paidvidz.altynz.cc'
       ? 'https://wallet.altynz.cc'
-      : window.location.hostname === 'paid-vidz-git-gpt-developer-rashidik-projects.vercel.app'
+      : window.location.hostname.endsWith('.vercel.app')
         ? 'https://2cb4c571.zwallet.pages.dev'
         : 'https://zwallet.pages.dev'
   );
@@ -764,6 +764,8 @@ export default function App() {
     if (!target || !handshakeId) return;
 
     let ready = false;
+    let retry = 0;
+    let timeout = 0;
     const sendHello = () => {
       if (target.closed) {
         window.clearInterval(retry);
@@ -803,8 +805,8 @@ export default function App() {
         ?? `paidvidz-session-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     };
 
-    const retry = window.setInterval(sendHello, 400);
-    const timeout = window.setTimeout(() => {
+    retry = window.setInterval(sendHello, 400);
+    timeout = window.setTimeout(() => {
       if (ready) return;
       window.clearInterval(retry);
       setPopupHandshakeStarted(false);

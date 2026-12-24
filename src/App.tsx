@@ -659,6 +659,9 @@ export default function App() {
   const [popupHandshakeStarted, setPopupHandshakeStarted] = useState(false);
   const [walletPopupReady, setWalletPopupReady] = useState(false);
   const walletPopupRef = useRef<Window | null>(null);
+  // Prevent an older session refresh (started before wallet login completed) from
+  // overwriting the newly authenticated session with a stale null response.
+  const sessionRevisionRef = useRef(0);
   const handshakeIdRef = useRef('');
   const walletOrigin = CONFIGURED_WALLET_ORIGIN || (
     window.location.hostname === 'paidvidz.altynz.cc'
@@ -709,6 +712,7 @@ export default function App() {
         || verifyData.session.chain !== walletSession.chain) {
         throw new Error('The server returned a different wallet session.');
       }
+      sessionRevisionRef.current += 1;
       setSession(verifyData.session);
       walletPopupRef.current = null;
       setWalletPopupReady(false);
@@ -728,6 +732,7 @@ export default function App() {
     const refreshSession = async () => {
       if (checking || document.visibilityState === 'hidden') return;
       checking = true;
+      const requestRevision = sessionRevisionRef.current;
       try {
         const response = await fetch('/api/auth/session', {
           credentials: 'include',
@@ -735,7 +740,7 @@ export default function App() {
         });
         if (!response.ok) return;
         const data = await response.json() as { session?: WalletSession | null };
-        if (!active) return;
+        if (!active || requestRevision !== sessionRevisionRef.current) return;
         const savedSession = data.session;
         if (savedSession?.address && savedSession.chain && savedSession.network) {
           setSession(savedSession);
@@ -933,6 +938,7 @@ export default function App() {
     });
     const data = await response.json().catch(() => ({})) as { error?: string };
     if (!response.ok) throw new Error(data.error || 'Could not sign out.');
+    sessionRevisionRef.current += 1;
     setSession(null);
     setError('');
   }

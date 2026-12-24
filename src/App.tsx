@@ -1,663 +1,918 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
-type Viewer = {
+type AdvertiserOrder = {
   id: string;
-  name: string;
-  country: string;
-  gender: number;
-  coins: number;
-};
-
-type Campaign = {
-  id: string;
-  advertiserId: string;
-  title: string;
   videoId: string;
-  targetCountry: string;
-  targetGender: number;
+  title: string;
+  videoUrl: string;
+  providerVideoId: string;
+  placement: string;
   impressionsOrdered: number;
   impressionsServed: number;
-  priceTokenMicro: number;
+  orderStatus: string;
+  videoStatus: string;
   paymentStatus: string;
-  status: string;
-  createdAt: number;
-  updatedAt: number;
-};
-
-type Payment = {
-  id: string;
-  campaignId: string;
-  token: string;
-  amountMicro: number;
-  sender: string;
-  recipient: string;
-  txHash: string;
-  confirmations: number;
-  status: string;
+  priceMinor: number;
+  currency: string;
   createdAt: number;
 };
 
-type Ad = {
-  campaignId: string;
-  title: string;
+type CampaignEvent = {
+  type: string;
+  fromStatus: string | null;
+  toStatus: string | null;
+  actor: string;
+  reason?: string | null;
+  createdAt: number;
+};
+
+type ModerationCampaign = {
+  orderId: string;
   videoId: string;
-  videoTitle: string;
-  videoFile: string;
-  targetCountry: string;
-  targetGender: number;
+  title: string;
+  videoUrl: string;
+  providerVideoId: string;
+  advertiserAddress: string;
+  advertiserLabel: string;
   impressionsOrdered: number;
-  impressionsServed: number;
-  priceTokenMicro: number;
+  priceMinor: number;
+  currency: string;
+  paymentStatus: string;
+  submittedAt: number;
 };
 
 type ApiResponse<T> = T & { error?: string; message?: string };
 
-const countries = [
-  { value: 'ALL', label: 'Все страны' },
-  { value: 'US', label: 'США' },
-  { value: 'GB', label: 'Великобритания' },
-  { value: 'DE', label: 'Германия' },
-  { value: 'FR', label: 'Франция' },
-  { value: 'RU', label: 'Россия' },
-  { value: 'TR', label: 'Турция' },
-  { value: 'KZ', label: 'Казахстан' },
-  { value: 'UA', label: 'Украина' },
-];
-
-const genders = [
-  { value: 0, label: 'Все' },
-  { value: 1, label: 'Мужчины' },
-  { value: 2, label: 'Женщины' },
-];
-
-const videos = [
-  { id: 'ad-1', title: 'Demo ad 1' },
-  { id: 'ad-2', title: 'Demo ad 2' },
-  { id: 'ad-3', title: 'Demo ad 3' },
-];
-
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
-    headers: {
-      'content-type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
+    credentials: 'include',
+    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
   });
   const data = (await response.json().catch(() => null)) as ApiResponse<T> | null;
-  if (!response.ok) {
-    throw new Error(data?.error ?? data?.message ?? `HTTP ${response.status}`);
-  }
+  if (!response.ok) throw new Error(data?.error ?? data?.message ?? `HTTP ${response.status}`);
   return data as T;
 }
 
-function formatNumber(value: number): string {
+function numberLabel(value: number): string {
   return value.toLocaleString('en-US');
 }
 
-function formatToken(micro: number): string {
-  const value = micro / 1_000_000;
-  return value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '') || '0';
+function moneyLabel(minor: number, currency: string): string {
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(minor / 100);
 }
 
-function genderLabel(value: number): string {
-  return genders.find((item) => item.value === value)?.label ?? String(value);
+function orderStatusLabel(order: AdvertiserOrder): string {
+  if (order.videoStatus === 'pending_review') return 'Moderation';
+  if (order.paymentStatus === 'confirmed' && order.orderStatus === 'active') return 'Active';
+  if (order.paymentStatus === 'pending') return 'Awaiting payment';
+  return order.orderStatus;
 }
 
-function countryLabel(value: string): string {
-  return countries.find((item) => item.value === value)?.label ?? value;
-}
-
-export default function App() {
-  const [tab, setTab] = useState<'cabinet' | 'tv'>('cabinet');
-  const [viewers, setViewers] = useState<Viewer[]>([]);
-  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
-  const [selectedViewerId, setSelectedViewerId] = useState('');
-  const [activeAds, setActiveAds] = useState<Ad[]>([]);
-  const [index, setIndex] = useState(0);
-  const [loadingAds, setLoadingAds] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState('');
-  const [error, setError] = useState('');
-
-  const [title, setTitle] = useState('Demo launch');
-  const [videoId, setVideoId] = useState('ad-1');
-  const [targetCountry, setTargetCountry] = useState('US');
-  const [targetGender, setTargetGender] = useState(1);
+function CabinetApp({ advertiserAddress, onLogout }: { advertiserAddress: string; onLogout: () => Promise<void> }) {
+  const [orders, setOrders] = useState<AdvertiserOrder[]>([]);
+  const [title, setTitle] = useState('');
+  const [videoUrl, setVideoUrl] = useState('');
   const [impressions, setImpressions] = useState(1000);
+  const [activeView, setActiveView] = useState<'overview' | 'campaigns' | 'create' | 'payments' | 'detail' | 'moderation'>('overview');
+  const [selectedOrder, setSelectedOrder] = useState<AdvertiserOrder | null>(null);
+  const [campaignEvents, setCampaignEvents] = useState<CampaignEvent[]>([]);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [isModerator, setIsModerator] = useState(false);
+  const [moderationQueue, setModerationQueue] = useState<ModerationCampaign[]>([]);
+  const [moderationLoading, setModerationLoading] = useState(false);
+  const [moderationBusy, setModerationBusy] = useState('');
+  const [rejectionReasons, setRejectionReasons] = useState<Record<string, string>>({});
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
-  const [pendingCampaign, setPendingCampaign] = useState<Campaign | null>(null);
-  const [paymentResult, setPaymentResult] = useState<{ campaign: Campaign; payment: Payment } | null>(null);
-
-  const [txHash, setTxHash] = useState('');
-  const [sender, setSender] = useState('0xDemoSender');
-  const [recipient, setRecipient] = useState('0xDemoRecipientCabinet');
-  const [amountMicro, setAmountMicro] = useState(1_000_000);
-  const [confirmations, setConfirmations] = useState(12);
-
-  const selectedViewer = viewers.find((viewer) => viewer.id === selectedViewerId) ?? viewers[0];
-  const currentAd = activeAds[index] ?? activeAds[0] ?? null;
-  const pendingPrice = pendingCampaign ? pendingCampaign.priceTokenMicro : 0;
-
-  async function loadViewers() {
+  async function loadOrders() {
+    setLoading(true);
+    setError('');
     try {
-      const data = await api<{ viewers: Viewer[] }>('/api/viewers');
-      setViewers(data.viewers);
-      if (data.viewers[0] && !selectedViewerId) {
-        setSelectedViewerId(data.viewers[0].id);
-      }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not load viewers');
-    }
-  }
-
-  async function loadCampaigns() {
-    try {
-      const data = await api<{ campaigns: Campaign[] }>('/api/campaigns');
-      setCampaigns(data.campaigns);
+      const data = await api<{ orders: AdvertiserOrder[] }>('/api/advertiser/orders');
+      setOrders(data.orders);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not load campaigns');
+    } finally {
+      setLoading(false);
     }
   }
 
-  async function loadActiveAds() {
-    if (!selectedViewerId) return;
-    setLoadingAds(true);
+  async function loadModerationQueue() {
+    setModerationLoading(true);
+    setError('');
     try {
-      const data = await api<{ ads: Ad[] }>(`/api/ads/active?viewerId=${encodeURIComponent(selectedViewerId)}`);
-      setActiveAds(data.ads);
-      setIndex(0);
+      const data = await api<{ campaigns: ModerationCampaign[] }>('/api/advertiser/moderation/queue');
+      setModerationQueue(data.campaigns);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not load active ads');
+      setError(cause instanceof Error ? cause.message : 'Could not load moderation queue');
     } finally {
-      setLoadingAds(false);
+      setModerationLoading(false);
+    }
+  }
+
+  async function reviewCampaign(orderId: string, decision: 'approve' | 'reject') {
+    const reason = (rejectionReasons[orderId] || '').trim();
+    if (decision === 'reject' && !reason) {
+      setError('Add a rejection reason before rejecting this campaign.');
+      return;
+    }
+    setModerationBusy(orderId);
+    setError('');
+    setNotice('');
+    try {
+      await api<{ ok: boolean }>(`/api/advertiser/moderation/orders/${encodeURIComponent(orderId)}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, ...(decision === 'reject' ? { reason } : {}) }),
+      });
+      setNotice(decision === 'approve'
+        ? 'Campaign approved. It is now awaiting payment verification and is not serving yet.'
+        : 'Campaign rejected. The advertiser can see the reason in campaign history.');
+      setRejectionReasons((current) => ({ ...current, [orderId]: '' }));
+      await Promise.all([loadModerationQueue(), loadOrders()]);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not review campaign');
+    } finally {
+      setModerationBusy('');
     }
   }
 
   useEffect(() => {
-    void loadViewers();
-    void loadCampaigns();
-  }, []);
+    void loadOrders();
+    void api<{ moderator: boolean }>('/api/advertiser/moderation/session')
+      .then((data) => setIsModerator(data.moderator))
+      .catch(() => setIsModerator(false));
+  }, [advertiserAddress]);
 
-  useEffect(() => {
-    void loadActiveAds();
-  }, [selectedViewerId]);
+  async function openOrder(order: AdvertiserOrder) {
+    setSelectedOrder(order);
+    setCampaignEvents([]);
+    setActiveView('detail');
+    setDetailLoading(true);
+    setError('');
+    try {
+      const detail = await api<{ order: AdvertiserOrder; events: CampaignEvent[] }>(`/api/advertiser/orders/${encodeURIComponent(order.id)}`);
+      setSelectedOrder(detail.order);
+      setCampaignEvents(detail.events);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not load campaign details');
+    } finally {
+      setDetailLoading(false);
+    }
+  }
 
-  async function handleCreateCampaign(event: FormEvent<HTMLFormElement>) {
+  const totalOrdered = orders.reduce((sum, order) => sum + order.impressionsOrdered, 0);
+  const totalDelivered = orders.reduce((sum, order) => sum + order.impressionsServed, 0);
+  const pendingOrders = orders.filter((order) => order.paymentStatus === 'pending' || order.videoStatus === 'pending_review').length;
+  const totalSpend = orders.reduce((sum, order) => sum + order.priceMinor, 0);
+  const estimatedPrice = impressions / 1000;
+
+  async function createOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
     setError('');
     setNotice('');
-    setPaymentResult(null);
     try {
-      const data = await api<{ campaign: Campaign }>('/api/campaigns', {
+      const idempotencyKey = globalThis.crypto?.randomUUID?.()
+        ?? `pv-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const result = await api<{ order: AdvertiserOrder; reused: boolean }>('/api/advertiser/orders', {
         method: 'POST',
-        body: JSON.stringify({
-          advertiserId: 'demo-advertiser',
-          title,
-          videoId,
-          targetCountry,
-          targetGender,
-          impressions,
-        }),
+        body: JSON.stringify({ title, videoUrl, impressions, idempotencyKey }),
       });
-      setPendingCampaign(data.campaign);
-      setAmountMicro(data.campaign.priceTokenMicro);
-      setTxHash(`demo_${Date.now()}`);
-      setNotice('Campaign created. Pay it with the demo crypto gate below.');
-      await loadCampaigns();
+      setNotice(result.reused
+        ? 'This campaign was already submitted.'
+        : 'Campaign submitted. It is now waiting for moderation and payment verification.');
+      setTitle('');
+      setVideoUrl('');
+      setActiveView('campaigns');
+      await loadOrders();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not create campaign');
+      setError(cause instanceof Error ? cause.message : 'Could not submit campaign');
     } finally {
       setBusy(false);
     }
   }
 
-  async function handlePay(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!pendingCampaign) return;
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      const data = await api<{ campaign: Campaign; payment: Payment }>('/api/payments/demo', {
-        method: 'POST',
-        body: JSON.stringify({
-          campaignId: pendingCampaign.id,
-          token: 'DEMO',
-          amountMicro,
-          sender,
-          recipient,
-          txHash,
-          confirmations,
-        }),
-      });
-      setPaymentResult(data);
-      setPendingCampaign(null);
-      setNotice('Demo payment accepted. Campaign is active.');
-      await loadCampaigns();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Demo payment failed');
-    } finally {
-      setBusy(false);
-    }
+  const navigation = [
+    { id: 'overview' as const, label: 'Overview', icon: '◫' },
+    { id: 'campaigns' as const, label: 'Campaigns', icon: '▤' },
+    { id: 'create' as const, label: 'New campaign', icon: '+' },
+    { id: 'payments' as const, label: 'Payments', icon: '↗' },
+    ...(isModerator ? [{ id: 'moderation' as const, label: 'Moderation', icon: '✓' }] : []),
+  ];
+
+  function campaignStatus(order: AdvertiserOrder) {
+    if (order.videoStatus === 'rejected' || order.orderStatus === 'rejected') return 'Rejected';
+    if (order.paymentStatus === 'confirmed' && order.orderStatus === 'active') return 'Active';
+    if (order.videoStatus === 'pending_review') return 'In review';
+    if (order.paymentStatus === 'pending') return 'Awaiting payment';
+    if (order.orderStatus === 'completed') return 'Completed';
+    return order.orderStatus.replaceAll('_', ' ');
   }
 
-  async function handleImpression() {
-    if (!currentAd || busy) return;
-    setBusy(true);
-    setError('');
-    setNotice('');
-    try {
-      const result = await api<{
-        counted: boolean;
-        reason?: string;
-        coins: number;
-      }>('/api/ads/impression', {
-        method: 'POST',
-        body: JSON.stringify({
-          campaignId: currentAd.campaignId,
-          viewerId: selectedViewerId,
-        }),
-      });
-      if (result.counted) {
-        setNotice(`Impression counted. +1 coin. Balance: ${formatNumber(result.coins)}`);
-      } else {
-        setNotice('This video was already shown to this viewer. No coin awarded.');
-      }
-      setViewers((current) =>
-        current.map((viewer) =>
-          viewer.id === selectedViewerId ? { ...viewer, coins: result.coins } : viewer,
-        ),
-      );
-      await loadActiveAds();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Impression failed');
-    } finally {
-      setBusy(false);
-    }
+  function CampaignRows({ items }: { items: AdvertiserOrder[] }) {
+    if (loading) return <div className="cabinet-empty">Loading campaigns…</div>;
+    if (!items.length) return (
+      <div className="cabinet-empty">
+        <span className="empty-symbol">▤</span>
+        <h3>No campaigns yet</h3>
+        <p>Your submitted videos and delivery statistics will appear here.</p>
+        <button className="cabinet-button primary" type="button" onClick={() => setActiveView('create')}>Create your first campaign</button>
+      </div>
+    );
+    return (
+      <div className="campaign-table-wrap">
+        <table className="campaign-table">
+          <thead><tr><th>Campaign</th><th>Status</th><th>Impressions</th><th>Delivered</th><th>Budget</th><th /></tr></thead>
+          <tbody>
+            {items.map((order) => (
+              <tr key={order.id}>
+                <td>
+                  <div className="campaign-name">{order.title}</div>
+                  <div className="campaign-sub">{new Date(order.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} · Subway Runner</div>
+                </td>
+                <td><span className={`campaign-status ${order.paymentStatus === 'confirmed' && order.orderStatus === 'active' ? 'is-active' : order.videoStatus === 'rejected' ? 'is-rejected' : 'is-pending'}`}>{campaignStatus(order)}</span></td>
+                <td>{numberLabel(order.impressionsOrdered)}</td>
+                <td>{numberLabel(order.impressionsServed)}</td>
+                <td>{moneyLabel(order.priceMinor, order.currency)}</td>
+                <td>
+                  <button className="table-link detail-link" type="button" onClick={() => void openOrder(order)}>Details</button>
+                  <a className="table-link" href={`https://www.youtube.com/watch?v=${order.providerVideoId}`} target="_blank" rel="noreferrer">Video ↗</a>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
   }
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark">AC</div>
-          <div>
-            <h1>Ads Cabinet Demo</h1>
-            <p>React + TypeScript · local libSQL demo · fake crypto gate</p>
+    <div className="cabinet-shell">
+      <aside className="cabinet-sidebar">
+        <a className="cabinet-brand" href="/" aria-label="PaidVidz">
+          <span className="cabinet-brand-mark">PV</span>
+          <span>PaidVidz<small>ADVERTISER PLATFORM</small></span>
+        </a>
+        <div className="sidebar-label">WORKSPACE</div>
+        <nav className="cabinet-nav" aria-label="Main navigation">
+          {navigation.map((item) => (
+            <button key={item.id} type="button" className={`cabinet-nav-item ${activeView === item.id ? 'selected' : ''}`} onClick={() => { setActiveView(item.id); setError(''); setNotice(''); if (item.id === 'moderation') void loadModerationQueue(); }}>
+              <span className="nav-icon">{item.icon}</span>{item.label}
+              {item.id === 'campaigns' && orders.length > 0 && <span className="nav-count">{orders.length}</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-spacer" />
+        <div className="sidebar-wallet">
+          <span className="wallet-dot" />
+          <div><small>CONNECTED WALLET</small><strong>{advertiserAddress.slice(0, 8)}…{advertiserAddress.slice(-6)}</strong></div>
+        </div>
+        <div className="sidebar-foot">POWERED BY ALTYNZ</div>
+      </aside>
+
+      <div className="cabinet-content">
+        <header className="cabinet-topbar">
+          <div className="breadcrumb">PaidVidz <span>/</span> Advertiser</div>
+          <div className="topbar-right">
+            <span className="connection-state"><i /> Session active</span>
+            <button className="icon-button" type="button" onClick={() => void loadOrders()} disabled={loading} aria-label="Refresh data" title="Refresh data">↻</button>
+            <div className="account-menu-wrap">
+              <button
+                className={accountMenuOpen ? 'account-control is-open' : 'account-control'}
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={accountMenuOpen}
+                aria-label="Open wallet account menu"
+                onClick={() => setAccountMenuOpen((open) => !open)}
+              >
+                <span className="account-avatar">A</span>
+                <span className="account-control-copy">
+                  <strong>{advertiserAddress.slice(0, 8)}…{advertiserAddress.slice(-6)}</strong>
+                  <small>AltynZ Wallet</small>
+                </span>
+                <span className="account-chevron" aria-hidden="true">⌄</span>
+              </button>
+              {accountMenuOpen && (
+                <div className="account-dropdown" role="menu" aria-label="Wallet account">
+                  <div className="account-dropdown-heading">
+                    <span className="account-avatar large">A</span>
+                    <span><strong>Wallet account</strong><small>Signed in to PaidVidz</small></span>
+                  </div>
+                  <div className="account-detail">
+                    <small>WALLET ADDRESS</small>
+                    <strong title={advertiserAddress}>{advertiserAddress.slice(0, 12)}…{advertiserAddress.slice(-10)}</strong>
+                  </div>
+                  <div className="account-detail">
+                    <small>NETWORK</small>
+                    <strong>ZeroChain</strong>
+                  </div>
+                  <button
+                    className="account-signout"
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      void onLogout().catch((cause) => setError(cause instanceof Error ? cause.message : 'Could not sign out.'));
+                    }}
+                  >
+                    <span aria-hidden="true">↪</span> Sign out
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-        <div className="topbar-meta">
-          <span className="pill">Demo only</span>
-          <span className="pill subtle">1 impression = 1 coin</span>
-        </div>
+        </header>
+
+        <main className="cabinet-main">
+          <div className="page-heading">
+            <div>
+              <div className="page-kicker">ADVERTISER WORKSPACE</div>
+              <h1>{activeView === 'overview' ? 'Overview' : activeView === 'campaigns' ? 'Campaigns' : activeView === 'create' ? 'Create campaign' : activeView === 'payments' ? 'Payments' : activeView === 'moderation' ? 'Moderation queue' : selectedOrder?.title || 'Campaign details'}</h1>
+              <p>{activeView === 'overview' ? 'Track your video campaigns and audience reach.' : activeView === 'campaigns' ? 'Manage submitted videos and monitor delivery.' : activeView === 'create' ? 'Set up a video placement in the AltynZ ecosystem.' : activeView === 'payments' ? 'Review campaign budgets and payment status.' : activeView === 'moderation' ? 'Review submitted creatives before payment and delivery.' : 'Review campaign status, delivery and activity history.'}</p>
+            </div>
+            {activeView !== 'create' && <button className="cabinet-button primary" type="button" onClick={() => { setActiveView('create'); setError(''); setNotice(''); }}>＋ New campaign</button>}
+          </div>
+
+          {error && <div className="cabinet-alert error" role="alert">{error}</div>}
+          {notice && <div className="cabinet-alert success" role="status">{notice}</div>}
+
+          {activeView === 'moderation' && isModerator && (
+            <section className="cabinet-card moderation-card">
+              <div className="card-heading">
+                <div><h2>Pending review</h2><p>{moderationQueue.length} campaigns waiting for an operator decision</p></div>
+                <button className="text-button" type="button" onClick={() => void loadModerationQueue()} disabled={moderationLoading}>Refresh queue ↻</button>
+              </div>
+              {moderationLoading ? <div className="cabinet-empty">Loading moderation queue…</div>
+                : moderationQueue.length === 0 ? <div className="cabinet-empty"><h3>Queue is clear</h3><p>New advertiser submissions will appear here.</p></div>
+                : <div className="moderation-list">
+                  {moderationQueue.map((campaign) => (
+                    <article className="moderation-item" key={campaign.orderId}>
+                      <div className="moderation-item-heading">
+                        <div><h3>{campaign.title}</h3><p>Order {campaign.orderId} · {new Date(campaign.submittedAt).toLocaleString()}</p></div>
+                        <span className="campaign-status is-pending">Pending review</span>
+                      </div>
+                      <div className="moderation-meta">
+                        <span>Advertiser <b>{campaign.advertiserAddress.slice(0, 9)}…{campaign.advertiserAddress.slice(-6)}</b></span>
+                        <span>Package <b>{numberLabel(campaign.impressionsOrdered)} views</b></span>
+                        <span>Order value <b>{moneyLabel(campaign.priceMinor, campaign.currency)}</b></span>
+                      </div>
+                      <a className="moderation-video" href={`https://www.youtube.com/watch?v=${campaign.providerVideoId}`} target="_blank" rel="noreferrer">Open submitted video ↗</a>
+                      <label className="cabinet-field moderation-reason"><span>Rejection reason (required to reject)</span>
+                        <textarea value={rejectionReasons[campaign.orderId] || ''} onChange={(event) => setRejectionReasons((current) => ({ ...current, [campaign.orderId]: event.target.value.slice(0, 500) }))} maxLength={500} rows={2} placeholder="Explain what needs to be changed…" />
+                      </label>
+                      <div className="moderation-actions">
+                        <button className="cabinet-button primary" type="button" disabled={moderationBusy === campaign.orderId} onClick={() => void reviewCampaign(campaign.orderId, 'approve')}>{moderationBusy === campaign.orderId ? 'Saving…' : 'Approve campaign'}</button>
+                        <button className="cabinet-button secondary" type="button" disabled={moderationBusy === campaign.orderId || !(rejectionReasons[campaign.orderId] || '').trim()} onClick={() => void reviewCampaign(campaign.orderId, 'reject')}>Reject</button>
+                      </div>
+                    </article>
+                  ))}
+                </div>}
+              <p className="payment-disclaimer">Approval does not start delivery. The order remains inactive until Altynka payment is independently verified by the server.</p>
+            </section>
+          )}
+
+          {activeView === 'overview' && (
+            <>
+              <section className="metric-grid">
+                <article className="metric-card"><span>Total campaigns</span><strong>{numberLabel(orders.length)}</strong><small>All submitted campaigns</small><i>▤</i></article>
+                <article className="metric-card"><span>Impressions ordered</span><strong>{numberLabel(totalOrdered)}</strong><small>Across all campaigns</small><i>◎</i></article>
+                <article className="metric-card"><span>Impressions delivered</span><strong>{numberLabel(totalDelivered)}</strong><small>Verified delivery count</small><i>↗</i></article>
+                <article className="metric-card"><span>Awaiting action</span><strong>{numberLabel(pendingOrders)}</strong><small>Moderation or payment pending</small><i>◷</i></article>
+              </section>
+              <section className="overview-grid">
+                <article className="cabinet-card recent-card">
+                  <div className="card-heading"><div><h2>Recent campaigns</h2><p>Your latest submitted videos</p></div><button className="text-button" type="button" onClick={() => setActiveView('campaigns')}>View all ↗</button></div>
+                  <CampaignRows items={orders.slice(0, 5)} />
+                </article>
+                <aside className="cabinet-card quick-card">
+                  <div className="card-heading"><div><h2>Start advertising</h2><p>Reach the AltynZ audience</p></div></div>
+                  <div className="quick-visual"><span>PV</span><div><b>Video placements</b><small>Subway Runner · YouTube Shorts</small></div></div>
+                  <div className="quick-price"><span>Starting price</span><strong>$1.00 <small>/ 1,000 views</small></strong></div>
+                  <p className="quick-note">Every submission is reviewed before it can appear in the game. Payment verification is handled separately.</p>
+                  <button className="cabinet-button primary full" type="button" onClick={() => setActiveView('create')}>Create campaign <span>→</span></button>
+                </aside>
+              </section>
+            </>
+          )}
+
+          {activeView === 'campaigns' && (
+            <section className="cabinet-card">
+              <div className="card-heading"><div><h2>All campaigns</h2><p>{orders.length} submitted {orders.length === 1 ? 'campaign' : 'campaigns'}</p></div></div>
+              <CampaignRows items={orders} />
+            </section>
+          )}
+
+          {activeView === 'detail' && selectedOrder && (
+            <section className="campaign-detail-grid">
+              <article className="cabinet-card">
+                <div className="card-heading"><div><h2>Campaign overview</h2><p>Order {selectedOrder.id}</p></div><button className="text-button" type="button" onClick={() => setActiveView('campaigns')}>← All campaigns</button></div>
+                {detailLoading ? <div className="cabinet-empty">Loading campaign details…</div> : (
+                  <>
+                    <div className="detail-metrics">
+                      <div><span>Status</span><strong>{campaignStatus(selectedOrder)}</strong></div>
+                      <div><span>Ordered</span><strong>{numberLabel(selectedOrder.impressionsOrdered)}</strong></div>
+                      <div><span>Delivered</span><strong>{numberLabel(selectedOrder.impressionsServed)}</strong></div>
+                      <div><span>Order value</span><strong>{moneyLabel(selectedOrder.priceMinor, selectedOrder.currency)}</strong></div>
+                    </div>
+                    <div className="estimate-line"><span>Moderation</span><strong>{selectedOrder.videoStatus.replaceAll('_', ' ')}</strong></div>
+                    <div className="estimate-line"><span>Payment</span><strong>{selectedOrder.paymentStatus.replaceAll('_', ' ')}</strong></div>
+                    <div className="estimate-line"><span>Delivery</span><strong>{selectedOrder.orderStatus.replaceAll('_', ' ')}</strong></div>
+                    <p className="payment-disclaimer">An order is eligible for delivery only after moderation approval and server-verified payment. Order value is not the same as money spent.</p>
+                  </>
+                )}
+              </article>
+              <article className="cabinet-card">
+                <div className="card-heading"><div><h2>Activity history</h2><p>Recorded campaign events</p></div></div>
+                {detailLoading ? <div className="cabinet-empty">Loading activity…</div> : campaignEvents.length ? (
+                  <ol className="campaign-timeline">
+                    {campaignEvents.map((event, index) => (
+                      <li key={`${event.type}-${event.createdAt}-${index}`}>
+                        <span className="timeline-dot" />
+                        <div><strong>{event.type.replaceAll('.', ' ').replaceAll('_', ' ')}</strong><small>{event.toStatus ? `Status: ${event.toStatus.replaceAll('_', ' ')}` : 'Campaign created'} · {new Date(event.createdAt).toLocaleString()}</small>
+                          {event.reason && <p className="timeline-reason">Reason: {event.reason}</p>}</div>
+                      </li>
+                    ))}
+                  </ol>
+                ) : <div className="cabinet-empty">No activity events recorded yet.</div>}
+              </article>
+            </section>
+          )}
+
+          {activeView === 'create' && (
+            <section className="create-layout">
+              <article className="cabinet-card create-card">
+                <div className="card-heading"><div><h2>Campaign details</h2><p>Choose a video and an impression package.</p></div></div>
+                <form className="cabinet-form" onSubmit={createOrder}>
+                  <label className="cabinet-field"><span>Campaign name</span><input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={80} placeholder="e.g. Summer launch" required /></label>
+                  <label className="cabinet-field"><span>YouTube video URL</span><input type="url" value={videoUrl} onChange={(event) => setVideoUrl(event.target.value)} placeholder="https://youtube.com/shorts/…" required /><small>Use a public YouTube video or Shorts link.</small></label>
+                  <fieldset className="package-field"><legend>Impression package</legend><div className="package-options">
+                    {[1000, 2500, 5000, 10000].map((value) => <button key={value} type="button" className={impressions === value ? 'package-option chosen' : 'package-option'} onClick={() => setImpressions(value)}><strong>{numberLabel(value)}</strong><small>impressions</small></button>)}
+                  </div></fieldset>
+                  <div className="form-submit-row"><span>Placement <b>Subway Runner · Shorts</b></span><button className="cabinet-button primary" type="submit" disabled={busy}>{busy ? 'Submitting…' : 'Submit campaign →'}</button></div>
+                </form>
+              </article>
+              <aside className="cabinet-card estimate-card">
+                <div className="card-heading"><div><h2>Order estimate</h2><p>Calculated using current rate</p></div></div>
+                <div className="estimate-amount">{moneyLabel(Math.round(estimatedPrice * 100), 'USD')}</div>
+                <div className="estimate-line"><span>Impressions</span><strong>{numberLabel(impressions)}</strong></div>
+                <div className="estimate-line"><span>Rate</span><strong>$1.00 / 1,000</strong></div>
+                <div className="estimate-line total"><span>Estimated total</span><strong>{moneyLabel(Math.round(estimatedPrice * 100), 'USD')}</strong></div>
+                <div className="estimate-warning"><span>ⓘ</span><p>Submitting an order does not collect payment or activate the campaign. It first enters moderation and awaits Altynka payment verification.</p></div>
+              </aside>
+            </section>
+          )}
+
+          {activeView === 'payments' && (
+            <section className="cabinet-card">
+              <div className="card-heading"><div><h2>Campaign payments</h2><p>Order totals and current payment state</p></div><strong className="payment-total">{moneyLabel(totalSpend, orders[0]?.currency || 'USD')} total order value</strong></div>
+              {!orders.length && !loading ? <div className="cabinet-empty"><h3>No payments yet</h3><p>Payment records will appear after you submit a campaign.</p></div> : (
+                <div className="campaign-table-wrap"><table className="campaign-table"><thead><tr><th>Campaign</th><th>Order amount</th><th>Payment status</th><th>Created</th></tr></thead><tbody>
+                  {orders.map((order) => <tr key={order.id}><td><div className="campaign-name">{order.title}</div><div className="campaign-sub">Order {order.id.slice(0, 8)}</div></td><td>{moneyLabel(order.priceMinor, order.currency)}</td><td><span className={`campaign-status ${order.paymentStatus === 'confirmed' ? 'is-active' : 'is-pending'}`}>{order.paymentStatus.replaceAll('_', ' ')}</span></td><td>{new Date(order.createdAt).toLocaleDateString()}</td></tr>)}
+                </tbody></table></div>
+              )}
+              <p className="payment-disclaimer">Payments are not processed inside this cabinet yet. An order remains inactive until the Altynka transfer is verified on-chain.</p>
+            </section>
+          )}
+
+          <footer className="cabinet-footer"><span>PaidVidz · AltynGroup</span><span>Advertising for the AltynZ ecosystem</span></footer>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+type WalletSession = {
+  address: string;
+  network: string;
+  chain: string;
+};
+
+type WalletAuthChallenge = {
+  audience: string;
+  origin: string;
+  chain: string;
+  network: string;
+  address: string;
+  nonce: string;
+  issuedAt: number;
+  expiresAt: number;
+  message: string;
+};
+
+type WalletBridgeResponse = {
+  type: 'ALTYNZ_WALLET_RESPONSE';
+  version: 1;
+  requestId: string;
+  ok: boolean;
+  session?: WalletSession;
+  address?: string;
+  network?: string;
+  chain?: string;
+  publicKey?: string;
+  signature?: string;
+  pubkey?: string;
+  error?: string;
+};
+
+const CONFIGURED_WALLET_ORIGIN = import.meta.env.VITE_ZEROCHAIN_WALLET_ORIGIN?.trim() || '';
+
+function requestWalletChallengeSignature(
+  challenge: WalletAuthChallenge,
+  walletOrigin: string,
+  target: Window | null,
+): Promise<Pick<WalletBridgeResponse, 'address' | 'network' | 'chain' | 'signature' | 'pubkey' | 'publicKey'>> {
+  if (!target) return Promise.reject(new Error('AltynZ Wallet popup is not available.'));
+  const id = globalThis.crypto?.randomUUID?.()
+    ?? `paidvidz-sign-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      window.removeEventListener('message', handleMessage);
+      window.clearTimeout(timeout);
+    };
+    const handleMessage = (event: MessageEvent<WalletBridgeResponse>) => {
+      if (event.source !== target || event.origin !== walletOrigin) return;
+      const data = event.data;
+      if (!data || data.type !== 'ALTYNZ_WALLET_RESPONSE' || data.version !== 1 || data.requestId !== id) return;
+      cleanup();
+      if (!data.ok) {
+        reject(new Error(data.error || 'Wallet signature request was rejected.'));
+        return;
+      }
+      const publicKey = data.publicKey || data.pubkey;
+      if (data.address !== challenge.address || data.network !== challenge.network
+        || data.chain !== challenge.chain || !data.signature || !publicKey) {
+        reject(new Error('The wallet returned an invalid challenge signature.'));
+        return;
+      }
+      resolve({ address: data.address, network: data.network, chain: data.chain, signature: data.signature, pubkey: data.pubkey || publicKey, publicKey });
+    };
+    const timeout = window.setTimeout(() => {
+      cleanup();
+      reject(new Error('Wallet signature request timed out. Try again from the wallet.'));
+    }, 15_000);
+
+    window.addEventListener('message', handleMessage);
+    try {
+      target.postMessage({
+        type: 'ALTYNZ_WALLET_REQUEST',
+        version: 1,
+        requestId: id,
+        method: 'signChallenge',
+        challenge,
+      }, walletOrigin);
+    } catch {
+      cleanup();
+      reject(new Error('Could not send the signature request to AltynZ wallet.'));
+    }
+  });
+}
+
+function LandingPage({
+  onConnect,
+  connecting,
+  error,
+}: {
+  onConnect: () => void;
+  connecting: boolean;
+  error: string;
+}) {
+  return (
+    <div className="landing">
+      <header className="landing-nav">
+        <a className="landing-brand" href="/" aria-label="PaidVidz home">
+          <span className="landing-mark">PV</span>
+          <span>PaidVidz</span>
+        </a>
+        <span className="landing-network">POWERED BY ZEROCHAIN</span>
       </header>
 
-      <nav className="tabs" aria-label="Sections">
-        <button
-          type="button"
-          className={tab === 'cabinet' ? 'tab active' : 'tab'}
-          onClick={() => setTab('cabinet')}
-        >
-          Advertiser cabinet
-        </button>
-        <button
-          type="button"
-          className={tab === 'tv' ? 'tab active' : 'tab'}
-          onClick={() => setTab('tv')}
-        >
-          TV / unique impressions
-        </button>
-      </nav>
+      <main className="landing-main">
+        <section className="hero">
+          <div className="hero-copy">
+            <span className="eyebrow"><span className="eyebrow-dot" /> ADVERTISING FOR THE ALTYNZ ECOSYSTEM</span>
+            <h1>Your video.<br /><span>Your audience.</span></h1>
+            <p className="hero-description">
+              Launch video campaigns and reach the AltynZ community through Subway Runner.
+              Create an order, pay with Altynka and follow every impression from one simple cabinet.
+            </p>
+            <button className="connect-button" type="button" onClick={onConnect} disabled={connecting}>
+              <span>{connecting ? 'Connecting to AltynZ…' : 'Sign in with AltynZ'}</span>
+              <span aria-hidden="true">↗</span>
+            </button>
+            {error && <p className="connect-error" role="alert">{error}</p>}
+            <p className="connect-hint">Connect using your unlocked AltynZ Wallet. No separate account required.</p>
+          </div>
 
-      {error && <div className="alert error">{error}</div>}
-      {notice && <div className="alert success">{notice}</div>}
-
-      <main>
-        {tab === 'cabinet' ? (
-          <section className="layout">
-            <div className="panel">
-              <h2>Create campaign</h2>
-              <p className="muted">
-                Targeting is country + gender. The campaign waits for a demo payment before it goes live.
-              </p>
-
-              <form className="stack" onSubmit={handleCreateCampaign}>
-                <label className="field">
-                  <span>Campaign name</span>
-                  <input
-                    value={title}
-                    onChange={(event) => setTitle(event.target.value)}
-                    maxLength={80}
-                    required
-                  />
-                </label>
-
-                <div className="grid two">
-                  <label className="field">
-                    <span>Video</span>
-                    <select value={videoId} onChange={(event) => setVideoId(event.target.value)}>
-                      {videos.map((video) => (
-                        <option key={video.id} value={video.id}>
-                          {video.title}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="field">
-                    <span>Target country</span>
-                    <select
-                      value={targetCountry}
-                      onChange={(event) => setTargetCountry(event.target.value)}
-                    >
-                      {countries.map((country) => (
-                        <option key={country.value} value={country.value}>
-                          {country.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="field">
-                    <span>Target gender</span>
-                    <select
-                      value={targetGender}
-                      onChange={(event) => setTargetGender(Number(event.target.value))}
-                    >
-                      {genders.map((gender) => (
-                        <option key={gender.value} value={gender.value}>
-                          {gender.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="field">
-                    <span>Impression plan</span>
-                    <select
-                      value={impressions}
-                      onChange={(event) => setImpressions(Number(event.target.value))}
-                    >
-                      {[1000, 2500, 5000, 10000].map((plan) => (
-                        <option key={plan} value={plan}>
-                          {formatNumber(plan)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-
-                <div className="price-line">
-                  <span>Price</span>
-                  <strong>
-                    {formatToken(impressions * 1000)} DEMO · {formatNumber(impressions)} impressions
-                  </strong>
-                </div>
-
-                <button type="submit" className="primary" disabled={busy}>
-                  {busy ? 'Creating…' : 'Create campaign'}
-                </button>
-              </form>
-            </div>
-
-            <div className="stack">
-              {pendingCampaign && (
-                <div className="panel payment-panel">
-                  <h2>Crypto gate · demo</h2>
-                  <p className="muted">
-                    This is a local simulation. It does not touch a real chain or real funds. It
-                    stores the supplied transaction data so the real indexer can be connected later.
-                  </p>
-
-                  <div className="ticket">
-                    <span>{pendingCampaign.title}</span>
-                    <strong>{formatToken(pendingPrice)} DEMO</strong>
-                    <small>
-                      {pendingCampaign.impressionsOrdered} impressions · {countryLabel(
-                        pendingCampaign.targetCountry,
-                      )}{' '}
-                      · {genderLabel(pendingCampaign.targetGender)}
-                    </small>
-                  </div>
-
-                  <form className="stack" onSubmit={handlePay}>
-                    <div className="grid two">
-                      <label className="field">
-                        <span>Token</span>
-                        <input value="DEMO" readOnly />
-                      </label>
-                      <label className="field">
-                        <span>Amount (1/1,000,000 token)</span>
-                        <input
-                          type="number"
-                          min={pendingPrice}
-                          step={1}
-                          value={amountMicro}
-                          onChange={(event) => setAmountMicro(Number(event.target.value))}
-                          required
-                        />
-                      </label>
-                      <label className="field">
-                        <span>Sender</span>
-                        <input value={sender} onChange={(event) => setSender(event.target.value)} />
-                      </label>
-                      <label className="field">
-                        <span>Recipient</span>
-                        <input
-                          value={recipient}
-                          onChange={(event) => setRecipient(event.target.value)}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>Tx hash</span>
-                        <input
-                          value={txHash}
-                          onChange={(event) => setTxHash(event.target.value)}
-                          required
-                        />
-                      </label>
-                      <label className="field">
-                        <span>Confirmations</span>
-                        <input
-                          type="number"
-                          min={1}
-                          value={confirmations}
-                          onChange={(event) => setConfirmations(Number(event.target.value))}
-                          required
-                        />
-                      </label>
-                    </div>
-
-                    <button type="submit" className="primary" disabled={busy}>
-                      {busy ? 'Verifying demo tx…' : 'Simulate crypto payment'}
-                    </button>
-                  </form>
-                </div>
-              )}
-
-              {paymentResult && (
-                <div className="panel">
-                  <h2>Transaction data</h2>
-                  <dl className="data-list">
-                    <div><dt>Campaign</dt><dd>{paymentResult.campaign.title}</dd></div>
-                    <div><dt>Token</dt><dd>{paymentResult.payment.token}</dd></div>
-                    <div><dt>Amount</dt><dd>{formatToken(paymentResult.payment.amountMicro)} DEMO</dd></div>
-                    <div><dt>Sender</dt><dd className="mono">{paymentResult.payment.sender}</dd></div>
-                    <div><dt>Recipient</dt><dd className="mono">{paymentResult.payment.recipient}</dd></div>
-                    <div><dt>Tx hash</dt><dd className="mono break">{paymentResult.payment.txHash}</dd></div>
-                    <div><dt>Confirmations</dt><dd>{paymentResult.payment.confirmations}</dd></div>
-                    <div><dt>Status</dt><dd>{paymentResult.payment.status}</dd></div>
-                  </dl>
-                </div>
-              )}
-
-              <div className="panel">
-                <div className="panel-heading">
-                  <h2>Orders</h2>
-                  <span className="muted">{campaigns.length} total</span>
-                </div>
-
-                {campaigns.length === 0 ? (
-                  <p className="muted">No campaigns yet.</p>
-                ) : (
-                  <div className="orders">
-                    {campaigns.map((campaign) => (
-                      <article className="order" key={campaign.id}>
-                        <div className="order-top">
-                          <div>
-                            <h3>{campaign.title}</h3>
-                            <p className="muted">
-                              {formatToken(campaign.priceTokenMicro)} DEMO ·{' '}
-                              {formatNumber(campaign.impressionsOrdered)} impressions
-                            </p>
-                          </div>
-                          <span className={`status ${campaign.status}`}>{campaign.status}</span>
-                        </div>
-                        <div className="order-meta">
-                          <span>Target: {countryLabel(campaign.targetCountry)} · {genderLabel(campaign.targetGender)}</span>
-                          <span>
-                            Served: {formatNumber(campaign.impressionsServed)} /{' '}
-                            {formatNumber(campaign.impressionsOrdered)}
-                          </span>
-                          <span>Payment: {campaign.paymentStatus}</span>
-                        </div>
-                        <div className="order-actions">
-                          <button
-                            type="button"
-                            className="secondary"
-                            disabled={campaign.status !== 'pending_payment' || busy}
-                            onClick={() => {
-                              setPendingCampaign(campaign);
-                              setAmountMicro(campaign.priceTokenMicro);
-                              setTxHash(`demo_${Date.now()}`);
-                              setPaymentResult(null);
-                              setNotice('');
-                              setError('');
-                            }}
-                          >
-                            Pay with demo crypto
-                          </button>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                )}
+          <div className="hero-visual" aria-hidden="true">
+            <div className="visual-glow" />
+            <div className="video-card">
+              <div className="video-screen">
+                <div className="screen-grid" />
+                <div className="play-button">▶</div>
+                <span className="screen-label">YOUR CAMPAIGN</span>
+                <span className="screen-time">00:25</span>
+              </div>
+              <div className="video-card-footer">
+                <div><span className="mini-label">CAMPAIGN REACH</span><strong>10,000 <small>views</small></strong></div>
+                <span className="live-indicator">● LIVE</span>
               </div>
             </div>
-          </section>
-        ) : (
-          <section className="tv-layout">
-            <div className="panel tv-panel">
-              <div className="panel-heading">
-                <div>
-                  <h2>TV</h2>
-                  <p className="muted">
-                    Unique rule: one viewer cannot see the same video twice. Completing a 25-second
-                    view awards 1 coin.
-                  </p>
-                </div>
-                <label className="field compact">
-                  <span>Viewer profile</span>
-                  <select
-                    value={selectedViewerId}
-                    onChange={(event) => setSelectedViewerId(event.target.value)}
-                  >
-                    {viewers.map((viewer) => (
-                      <option key={viewer.id} value={viewer.id}>
-                        {viewer.name} · {viewer.country} · {genderLabel(viewer.gender)} ·{' '}
-                        {formatNumber(viewer.coins)} coins
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
+            <div className="float-chip chip-top"><span className="chip-icon">↗</span><span><b>Subway Runner</b><small>In-game video placement</small></span></div>
+            <div className="float-chip chip-bottom"><span className="coin-icon">Z</span><span><b>Altynka</b><small>Native campaign payments</small></span></div>
+          </div>
+        </section>
 
-              {loadingAds ? (
-                <p className="muted">Loading eligible ads…</p>
-              ) : currentAd ? (
-                <div className="player-wrap">
-                  <video
-                    key={currentAd.campaignId}
-                    className="player"
-                    src={currentAd.videoFile}
-                    controls
-                    muted
-                    playsInline
-                    autoPlay
-                    onEnded={handleImpression}
-                  />
-                  <div className="player-overlay">
-                    <span>{currentAd.title}</span>
-                    <span>
-                      {countryLabel(currentAd.targetCountry)} · {genderLabel(currentAd.targetGender)} ·{' '}
-                      {formatNumber(currentAd.impressionsServed)} /{' '}
-                      {formatNumber(currentAd.impressionsOrdered)}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <div className="empty">
-                  <h3>No eligible ads</h3>
-                  <p className="muted">
-                    Create and activate a campaign, or switch viewer profile. This demo uses unique
-                    viewer + video pairs.
-                  </p>
-                </div>
-              )}
-
-              <div className="tv-footer">
-                <div>
-                  <strong>{formatNumber(selectedViewer?.coins ?? 0)} coins</strong>
-                  <span className="muted"> wallet balance</span>
-                </div>
-                <div className="muted">
-                  {currentAd
-                    ? `${formatNumber(currentAd.impressionsServed)} / ${formatNumber(
-                        currentAd.impressionsOrdered,
-                      )} served`
-                    : 'No campaign active for this profile'}
-                </div>
-              </div>
-            </div>
-
-            <aside className="panel side-panel">
-              <h2>Targeting preview</h2>
-              <dl className="data-list">
-                <div><dt>Viewer</dt><dd>{selectedViewer?.name ?? '—'}</dd></div>
-                <div><dt>Country</dt><dd>{selectedViewer?.country ?? '—'}</dd></div>
-                <div><dt>Gender</dt><dd>{selectedViewer ? genderLabel(selectedViewer.gender) : '—'}</dd></div>
-                <div><dt>Coins</dt><dd>{formatNumber(selectedViewer?.coins ?? 0)}</dd></div>
-              </dl>
-
-              <h2>Active rule</h2>
-              <p className="muted">
-                Ads are selected server-side: country and gender must match, campaign must be active,
-                remaining impressions greater than 0, and the viewer must not have an impression for that video.
-              </p>
-
-              <h2>Next</h2>
-              <ol className="next-list">
-                {activeAds.slice(0, 5).map((ad, adIndex) => (
-                  <li key={ad.campaignId}>
-                    <span>{ad.title}</span>
-                    <span className="muted">
-                      {countryLabel(ad.targetCountry)} · {genderLabel(ad.targetGender)}
-                      {adIndex === index ? ' · now' : ''}
-                    </span>
-                  </li>
-                ))}
-              </ol>
-            </aside>
-          </section>
-        )}
+        <section className="how-section">
+          <div className="section-heading"><span className="eyebrow">HOW IT WORKS</span><h2>From campaign to audience.</h2></div>
+          <div className="steps-grid">
+            <article className="step-card"><span className="step-number">01</span><h3>Create a campaign</h3><p>Add your video, choose your audience and set the number of impressions.</p></article>
+            <article className="step-card"><span className="step-number">02</span><h3>Pay with Altynka</h3><p>Fund your order with Altynka tokens through your AltynZ Wallet.</p></article>
+            <article className="step-card"><span className="step-number">03</span><h3>Reach players</h3><p>Your approved video becomes available in Subway Runner. Track delivery in your cabinet.</p></article>
+          </div>
+        </section>
       </main>
-
-      <footer className="footer">
-        <span>Demo build: fake DB, fake DEMO token, no real payments.</span>
-        <span>React + TypeScript · local libSQL file · API on :3001</span>
-      </footer>
+      <footer className="landing-footer"><span>PAIDVIDZ · ALTYNGROUP</span><span>Built for the AltynZ ecosystem</span></footer>
     </div>
+  );
+}
+
+export default function App() {
+  const [session, setSession] = useState<WalletSession | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [error, setError] = useState('');
+  const [requestId, setRequestId] = useState('');
+  const [walletModalOpen, setWalletModalOpen] = useState(false);
+  const [walletFrameReady, setWalletFrameReady] = useState(false);
+  const walletFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const walletOrigin = CONFIGURED_WALLET_ORIGIN || (
+    window.location.hostname === 'paidvidz.altynz.cc'
+      ? 'https://wallet.altynz.cc'
+      : window.location.hostname === 'paid-vidz-git-gpt-developer-rashidik-projects.vercel.app'
+        ? 'https://2cb4c571.zwallet.pages.dev'
+        : 'https://zwallet.pages.dev'
+  );
+
+  function handleWalletFrameLoad() {
+    console.info('[PaidVidz Bridge] Wallet iframe loaded.');
+    const target = walletFrameRef.current?.contentWindow;
+    if (!target) return;
+    setWalletFrameReady(false);
+    const id = globalThis.crypto?.randomUUID?.()
+      ?? `paidvidz-hello-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    let retry: number | undefined;
+    const cleanup = () => {
+      window.removeEventListener('message', onMessage);
+      window.clearTimeout(timeout);
+      if (retry !== undefined) window.clearInterval(retry);
+    };
+    const onMessage = (event: MessageEvent<unknown>) => {
+      if (event.source !== target || event.origin !== walletOrigin || !event.data || typeof event.data !== 'object') return;
+      const data = event.data as { type?: string; version?: number; requestId?: string; ready?: boolean; error?: string };
+      if (data.type !== 'ALTYNZ_WALLET_READY' || data.version !== 1 || data.requestId !== id) return;
+      cleanup();
+      console.info('[PaidVidz Bridge] Wallet READY received:', { ready: data.ready, error: data.error || null });
+      if (data.ready) setWalletFrameReady(true);
+      else {
+        setConnecting(false);
+        setWalletModalOpen(false);
+        setError(data.error || 'AltynZ Wallet rejected the connection origin.');
+      }
+    };
+    const timeout = window.setTimeout(() => {
+      cleanup();
+      setConnecting(false);
+      setWalletModalOpen(false);
+      setError('AltynZ Wallet did not respond. Check the Wallet preview and try again.');
+    }, 15000);
+    window.addEventListener('message', onMessage);
+    const sendHello = () => target.postMessage({ type: 'ALTYNZ_WALLET_HELLO', version: 1, requestId: id }, walletOrigin);
+    console.info('[PaidVidz Bridge] Sending HELLO to Wallet:', walletOrigin);
+    sendHello();
+    retry = window.setInterval(sendHello, 500);
+  }
+
+  async function authenticateWalletSession(walletSession: WalletSession, walletOrigin: string) {
+    setConnecting(true);
+    setError('');
+    try {
+      const challengeResponse = await fetch('/api/auth/challenge', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(walletSession),
+      });
+      const challengeData = await challengeResponse.json() as { challenge?: WalletAuthChallenge; error?: string };
+      if (!challengeResponse.ok || !challengeData.challenge) {
+        throw new Error(challengeData.error || 'Could not create a wallet authentication challenge.');
+      }
+
+      const proof = await requestWalletChallengeSignature(
+        challengeData.challenge,
+        walletOrigin,
+        walletFrameRef.current?.contentWindow ?? null,
+      );
+      const verifyResponse = await fetch('/api/auth/verify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          challenge: challengeData.challenge,
+          signature: proof.signature,
+          pubkey: proof.pubkey,
+          publicKey: proof.publicKey || proof.pubkey,
+        }),
+      });
+      const verifyData = await verifyResponse.json() as { session?: WalletSession; error?: string };
+      if (!verifyResponse.ok || !verifyData.session) {
+        throw new Error(verifyData.error || 'Wallet ownership verification failed.');
+      }
+      if (verifyData.session.address !== walletSession.address
+        || verifyData.session.network !== walletSession.network
+        || verifyData.session.chain !== walletSession.chain) {
+        throw new Error('The server returned a different wallet session.');
+      }
+      setSession(verifyData.session);
+      setWalletModalOpen(false);
+      setWalletFrameReady(false);
+      setRequestId('');
+    } catch (cause) {
+      setWalletModalOpen(false);
+      setWalletFrameReady(false);
+      setError(cause instanceof Error ? cause.message : 'Wallet authentication failed.');
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    let checking = false;
+
+    const refreshSession = async () => {
+      if (checking || document.visibilityState === 'hidden') return;
+      checking = true;
+      try {
+        const response = await fetch('/api/auth/session', {
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        if (!response.ok) return;
+        const data = await response.json() as { session?: WalletSession | null };
+        if (!active) return;
+        const savedSession = data.session;
+        if (savedSession?.address && savedSession.chain && savedSession.network) {
+          setSession(savedSession);
+        } else {
+          setSession(null);
+        }
+      } catch {
+        // A temporary network failure must not be mistaken for an expired session.
+      } finally {
+        checking = false;
+      }
+    };
+
+    void refreshSession();
+    const interval = window.setInterval(() => { void refreshSession(); }, 60_000);
+    const onFocus = () => { void refreshSession(); };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refreshSession();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!requestId || !walletFrameReady) return;
+    const target = walletFrameRef.current?.contentWindow;
+    if (!target) {
+      setConnecting(false);
+      setWalletModalOpen(false);
+      setError('AltynZ Wallet popup could not be loaded.');
+      return;
+    }
+    const handleMessage = (event: MessageEvent<WalletBridgeResponse>) => {
+      if (event.source !== target || event.origin !== walletOrigin) return;
+      const data = event.data;
+      if (!data || data.type !== 'ALTYNZ_WALLET_RESPONSE' || data.version !== 1 || data.requestId !== requestId) return;
+
+      setRequestId('');
+      console.info('[PaidVidz Bridge] Wallet getSession response received:', { ok: data.ok, hasSession: Boolean(data.session?.address && data.session.chain), requestId: data.requestId, error: data.error || null });
+      if (!data.ok || !data.session?.address || !data.session.chain) {
+        setConnecting(false);
+        setWalletModalOpen(false);
+        setWalletFrameReady(false);
+        setError(data.error || 'AltynZ Wallet did not authorize this session.');
+        return;
+      }
+      void authenticateWalletSession(data.session, event.origin);
+    };
+
+    window.addEventListener('message', handleMessage);
+    // Wallet may need time for an explicit passkey unlock and connection approval.
+    // Keep the embedded Wallet available long enough for those user actions.
+    const timeout = window.setTimeout(() => {
+      console.error('[PaidVidz Bridge] Timed out waiting for Wallet getSession response:', requestId);
+      setConnecting(false);
+      setWalletModalOpen(false);
+      setWalletFrameReady(false);
+      setRequestId('');
+      setError('AltynZ Wallet did not complete the request. Reopen the connection and finish unlocking and approving it in the Wallet window.');
+    }, 120_000);
+    console.info('[PaidVidz Bridge] Sending getSession request:', requestId);
+    target.postMessage({
+      type: 'ALTYNZ_WALLET_REQUEST',
+      version: 1,
+      requestId,
+      method: 'getSession',
+    }, walletOrigin);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      window.clearTimeout(timeout);
+    };
+  }, [requestId, walletFrameReady]);
+
+  function connectWallet() {
+    setError('');
+    setWalletFrameReady(false);
+    setWalletModalOpen(true);
+    const id = globalThis.crypto?.randomUUID?.() ?? `paidvidz-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setRequestId(id);
+    setConnecting(true);
+  }
+
+  function closeWalletModal() {
+    setWalletModalOpen(false);
+    setWalletFrameReady(false);
+    setRequestId('');
+    setConnecting(false);
+  }
+
+  async function logoutWalletSession() {
+    const response = await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+    });
+    const data = await response.json().catch(() => ({})) as { error?: string };
+    if (!response.ok) throw new Error(data.error || 'Could not sign out.');
+    setSession(null);
+    setError('');
+  }
+
+  if (session) return <CabinetApp advertiserAddress={session.address} onLogout={logoutWalletSession} />;
+  return (
+    <>
+      <LandingPage onConnect={connectWallet} connecting={connecting} error={error} />
+      {walletModalOpen && (
+        <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/75 p-3 backdrop-blur-xl sm:p-6">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="Connect AltynZ Wallet"
+            className="relative flex h-[min(760px,94dvh)] w-full max-w-[440px] flex-col overflow-hidden rounded-[30px] border border-white/10 bg-[#080d14] shadow-[0_30px_120px_rgba(0,0,0,.75)]"
+          >
+            <header className="flex shrink-0 items-center justify-between border-b border-white/10 px-5 py-4">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-cyan-200/80">AltynZ Wallet</p>
+                <p className="mt-1 text-xs text-white/45">Secure connection to PaidVidz</p>
+              </div>
+              <button
+                type="button"
+                onClick={closeWalletModal}
+                aria-label="Close wallet popup"
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 text-lg text-white/60 transition hover:bg-white/10 hover:text-white"
+              >
+                ×
+              </button>
+            </header>
+            <iframe
+              ref={walletFrameRef}
+              title="AltynZ Wallet secure connection"
+              src={`${walletOrigin}/bridge/connect?embed=1`}
+              onLoad={handleWalletFrameLoad}
+              allow="publickey-credentials-get *; storage-access *"
+              referrerPolicy="strict-origin"
+              className="min-h-0 w-full flex-1 border-0 bg-[#070b10]"
+            />
+            <footer className="shrink-0 border-t border-white/10 px-5 py-3 text-center text-[10px] text-white/30">
+              Your private keys stay inside AltynZ Wallet.
+            </footer>
+          </section>
+        </div>
+      )}
+    </>
   );
 }

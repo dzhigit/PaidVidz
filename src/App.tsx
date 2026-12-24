@@ -655,7 +655,7 @@ export default function App() {
     window.location.hostname === 'paidvidz.altynz.cc'
       ? 'https://wallet.altynz.cc'
       : window.location.hostname.endsWith('.vercel.app')
-        ? 'https://2cb4c571.zwallet.pages.dev'
+        ? 'https://gpt-bridge-approval-fix.zwallet.pages.dev'
         : 'https://zwallet.pages.dev'
   );
 

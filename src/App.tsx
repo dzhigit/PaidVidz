@@ -519,9 +519,22 @@ type WalletBridgeResponse = {
   error?: string;
 };
 
-const WALLET_ORIGIN = import.meta.env.VITE_ZEROCHAIN_WALLET_ORIGIN || 'https://altynz.cc';
+const CONFIGURED_WALLET_ORIGIN = import.meta.env.VITE_ZEROCHAIN_WALLET_ORIGIN || '';
 
-function requestWalletChallengeSignature(challenge: WalletAuthChallenge): Promise<Pick<WalletBridgeResponse, 'address' | 'network' | 'chain' | 'signature' | 'pubkey' | 'publicKey'>> {
+function isTrustedWalletOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'https:' || parsed.origin !== origin) return false;
+    return origin === CONFIGURED_WALLET_ORIGIN
+      || parsed.hostname === 'zwallet.pages.dev'
+      || parsed.hostname.endsWith('.zwallet.pages.dev')
+      || parsed.hostname === 'altynz.cc';
+  } catch {
+    return false;
+  }
+}
+
+function requestWalletChallengeSignature(challenge: WalletAuthChallenge, walletOrigin: string): Promise<Pick<WalletBridgeResponse, 'address' | 'network' | 'chain' | 'signature' | 'pubkey' | 'publicKey'>> {
   const target = window.opener;
   if (!target || target.closed) return Promise.reject(new Error('Open PaidVidz from the AltynZ wallet to sign in.'));
   const id = globalThis.crypto?.randomUUID?.()
@@ -533,7 +546,7 @@ function requestWalletChallengeSignature(challenge: WalletAuthChallenge): Promis
       window.clearTimeout(timeout);
     };
     const handleMessage = (event: MessageEvent<WalletBridgeResponse>) => {
-      if (event.source !== target || event.origin !== WALLET_ORIGIN) return;
+      if (event.source !== target || event.origin !== walletOrigin) return;
       const data = event.data;
       if (!data || data.type !== 'ALTYNZ_WALLET_RESPONSE' || data.version !== 1 || data.requestId !== id) return;
       cleanup();
@@ -562,7 +575,7 @@ function requestWalletChallengeSignature(challenge: WalletAuthChallenge): Promis
         requestId: id,
         method: 'signChallenge',
         challenge,
-      }, WALLET_ORIGIN);
+      }, walletOrigin);
     } catch {
       cleanup();
       reject(new Error('Could not send the signature request to AltynZ wallet.'));
@@ -645,7 +658,7 @@ export default function App() {
   const [error, setError] = useState('');
   const [requestId, setRequestId] = useState('');
 
-  async function authenticateWalletSession(walletSession: WalletSession) {
+  async function authenticateWalletSession(walletSession: WalletSession, walletOrigin: string) {
     setConnecting(true);
     setError('');
     try {
@@ -660,7 +673,7 @@ export default function App() {
         throw new Error(challengeData.error || 'Could not create a wallet authentication challenge.');
       }
 
-      const proof = await requestWalletChallengeSignature(challengeData.challenge);
+      const proof = await requestWalletChallengeSignature(challengeData.challenge, walletOrigin);
       const verifyResponse = await fetch('/api/auth/verify', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -736,23 +749,54 @@ export default function App() {
 
   useEffect(() => {
     if (!requestId) return;
-    const handleMessage = (event: MessageEvent<WalletBridgeResponse>) => {
-      if (event.source !== window.opener || event.origin !== WALLET_ORIGIN) return;
-      const data = event.data;
-      if (!data || data.type !== 'ALTYNZ_WALLET_RESPONSE' || data.version !== 1 || data.requestId !== requestId) return;
+    const target = window.opener;
+    let connectedWalletOrigin: string | null = null;
+    let requestSent = false;
+
+    const handleMessage = (event: MessageEvent<unknown>) => {
+      if (!target || event.source !== target || !isTrustedWalletOrigin(event.origin)) return;
+      if (typeof event.data !== 'object' || event.data === null) return;
+      const data = event.data as Partial<WalletBridgeResponse> & { ready?: boolean };
+
+      if (data.type === 'ALTYNZ_WALLET_READY' && data.version === 1 && data.requestId === requestId) {
+        if (connectedWalletOrigin && connectedWalletOrigin !== event.origin) return;
+        if (data.ready !== true) {
+          setRequestId('');
+          setConnecting(false);
+          setError(data.error || 'AltynZ Wallet rejected the application handshake.');
+          return;
+        }
+        connectedWalletOrigin = event.origin;
+        if (requestSent) return;
+        requestSent = true;
+        target.postMessage({
+          type: 'ALTYNZ_WALLET_REQUEST',
+          version: 1,
+          requestId,
+          method: 'getSession',
+        }, connectedWalletOrigin);
+        return;
+      }
+
+      if (event.origin !== connectedWalletOrigin
+        || data.type !== 'ALTYNZ_WALLET_RESPONSE'
+        || data.version !== 1
+        || data.requestId !== requestId) return;
+
       setRequestId('');
       if (!data.ok || !data.session?.address || !data.session.chain) {
         setConnecting(false);
         setError(data.error || 'AltynZ wallet did not authorize this session.');
         return;
       }
-      void authenticateWalletSession(data.session);
+      void authenticateWalletSession(data.session, connectedWalletOrigin);
     };
+
     window.addEventListener('message', handleMessage);
     const timeout = window.setTimeout(() => {
       setConnecting(false);
       setRequestId('');
-      setError('No response from AltynZ Wallet. Open PaidVidz from your wallet and try again.');
+      setError('No response from AltynZ Wallet. Check the wallet origin and open PaidVidz from your wallet again.');
     }, 15000);
     return () => {
       window.removeEventListener('message', handleMessage);
@@ -769,12 +813,13 @@ export default function App() {
     const id = globalThis.crypto?.randomUUID?.() ?? `paidvidz-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     setRequestId(id);
     setConnecting(true);
+    // The hello contains no wallet data. The wallet replies from its exact origin;
+    // all subsequent requests are sent only to that verified origin.
     window.opener.postMessage({
-      type: 'ALTYNZ_WALLET_REQUEST',
+      type: 'ALTYNZ_WALLET_HELLO',
       version: 1,
       requestId: id,
-      method: 'getSession',
-    }, WALLET_ORIGIN);
+    }, '*');
   }
 
   async function logoutWalletSession() {

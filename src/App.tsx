@@ -756,7 +756,15 @@ export default function App() {
     const handleMessage = (event: MessageEvent<unknown>) => {
       if (!target || event.source !== target || !isTrustedWalletOrigin(event.origin)) return;
       if (typeof event.data !== 'object' || event.data === null) return;
-      const data = event.data as Partial<WalletBridgeResponse> & { ready?: boolean };
+      const data = event.data as {
+        type?: string;
+        version?: number;
+        requestId?: string;
+        ready?: boolean;
+        error?: string;
+        ok?: boolean;
+        session?: WalletSession;
+      };
 
       if (data.type === 'ALTYNZ_WALLET_READY' && data.version === 1 && data.requestId === requestId) {
         if (connectedWalletOrigin && connectedWalletOrigin !== event.origin) return;

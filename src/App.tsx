@@ -811,8 +811,8 @@ export default function App() {
       window.clearInterval(retry);
       setPopupHandshakeStarted(false);
       setConnecting(false);
-      setError('AltynZ Wallet did not respond. Keep the Wallet popup open and try again.');
-    }, 20_000);
+      setError('AltynZ Wallet did not respond. Keep the Wallet popup open, complete any access check, and try again.');
+    }, 120_000);
     window.addEventListener('message', onMessage);
     sendHello();
 

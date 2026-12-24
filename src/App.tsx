@@ -816,13 +816,15 @@ export default function App() {
     };
 
     window.addEventListener('message', handleMessage);
+    // Wallet may need time for an explicit passkey unlock and connection approval.
+    // Keep the embedded Wallet available long enough for those user actions.
     const timeout = window.setTimeout(() => {
       setConnecting(false);
       setWalletModalOpen(false);
       setWalletFrameReady(false);
       setRequestId('');
-      setError('No response from AltynZ Wallet. Try again.');
-    }, 30000);
+      setError('AltynZ Wallet did not complete the request. Reopen the connection and finish unlocking and approving it in the Wallet window.');
+    }, 120_000);
     target.postMessage({
       type: 'ALTYNZ_WALLET_REQUEST',
       version: 1,

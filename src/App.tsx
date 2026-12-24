@@ -676,12 +676,14 @@ export default function App() {
       if (data.ready) setWalletFrameReady(true);
       else {
         setConnecting(false);
+        setWalletModalOpen(false);
         setError(data.error || 'AltynZ Wallet rejected the connection origin.');
       }
     };
     const timeout = window.setTimeout(() => {
       cleanup();
       setConnecting(false);
+      setWalletModalOpen(false);
       setError('AltynZ Wallet did not respond. Check the Wallet preview and try again.');
     }, 15000);
     window.addEventListener('message', onMessage);
@@ -735,6 +737,8 @@ export default function App() {
       setWalletFrameReady(false);
       setRequestId('');
     } catch (cause) {
+      setWalletModalOpen(false);
+      setWalletFrameReady(false);
       setError(cause instanceof Error ? cause.message : 'Wallet authentication failed.');
     } finally {
       setConnecting(false);
@@ -791,6 +795,7 @@ export default function App() {
     const target = walletFrameRef.current?.contentWindow;
     if (!target) {
       setConnecting(false);
+      setWalletModalOpen(false);
       setError('AltynZ Wallet popup could not be loaded.');
       return;
     }
@@ -802,6 +807,8 @@ export default function App() {
       setRequestId('');
       if (!data.ok || !data.session?.address || !data.session.chain) {
         setConnecting(false);
+        setWalletModalOpen(false);
+        setWalletFrameReady(false);
         setError(data.error || 'AltynZ Wallet did not authorize this session.');
         return;
       }
@@ -811,6 +818,8 @@ export default function App() {
     window.addEventListener('message', handleMessage);
     const timeout = window.setTimeout(() => {
       setConnecting(false);
+      setWalletModalOpen(false);
+      setWalletFrameReady(false);
       setRequestId('');
       setError('No response from AltynZ Wallet. Try again.');
     }, 30000);

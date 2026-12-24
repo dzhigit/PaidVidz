@@ -657,6 +657,7 @@ export default function App() {
   );
 
   function handleWalletFrameLoad() {
+    console.info('[PaidVidz Bridge] Wallet iframe loaded.');
     const target = walletFrameRef.current?.contentWindow;
     if (!target) return;
     setWalletFrameReady(false);
@@ -673,6 +674,7 @@ export default function App() {
       const data = event.data as { type?: string; version?: number; requestId?: string; ready?: boolean; error?: string };
       if (data.type !== 'ALTYNZ_WALLET_READY' || data.version !== 1 || data.requestId !== id) return;
       cleanup();
+      console.info('[PaidVidz Bridge] Wallet READY received:', { ready: data.ready, error: data.error || null });
       if (data.ready) setWalletFrameReady(true);
       else {
         setConnecting(false);
@@ -688,6 +690,7 @@ export default function App() {
     }, 15000);
     window.addEventListener('message', onMessage);
     const sendHello = () => target.postMessage({ type: 'ALTYNZ_WALLET_HELLO', version: 1, requestId: id }, walletOrigin);
+    console.info('[PaidVidz Bridge] Sending HELLO to Wallet:', walletOrigin);
     sendHello();
     retry = window.setInterval(sendHello, 500);
   }
@@ -805,6 +808,7 @@ export default function App() {
       if (!data || data.type !== 'ALTYNZ_WALLET_RESPONSE' || data.version !== 1 || data.requestId !== requestId) return;
 
       setRequestId('');
+      console.info('[PaidVidz Bridge] Wallet getSession response received:', { ok: data.ok, hasSession: Boolean(data.session?.address && data.session.chain), requestId: data.requestId, error: data.error || null });
       if (!data.ok || !data.session?.address || !data.session.chain) {
         setConnecting(false);
         setWalletModalOpen(false);
@@ -819,12 +823,14 @@ export default function App() {
     // Wallet may need time for an explicit passkey unlock and connection approval.
     // Keep the embedded Wallet available long enough for those user actions.
     const timeout = window.setTimeout(() => {
+      console.error('[PaidVidz Bridge] Timed out waiting for Wallet getSession response:', requestId);
       setConnecting(false);
       setWalletModalOpen(false);
       setWalletFrameReady(false);
       setRequestId('');
       setError('AltynZ Wallet did not complete the request. Reopen the connection and finish unlocking and approving it in the Wallet window.');
     }, 120_000);
+    console.info('[PaidVidz Bridge] Sending getSession request:', requestId);
     target.postMessage({
       type: 'ALTYNZ_WALLET_REQUEST',
       version: 1,

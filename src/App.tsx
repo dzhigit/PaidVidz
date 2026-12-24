@@ -662,9 +662,11 @@ export default function App() {
     setWalletFrameReady(false);
     const id = globalThis.crypto?.randomUUID?.()
       ?? `paidvidz-hello-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    let retry: number | undefined;
     const cleanup = () => {
       window.removeEventListener('message', onMessage);
       window.clearTimeout(timeout);
+      if (retry !== undefined) window.clearInterval(retry);
     };
     const onMessage = (event: MessageEvent<unknown>) => {
       if (event.source !== target || event.origin !== walletOrigin || !event.data || typeof event.data !== 'object') return;
@@ -683,7 +685,9 @@ export default function App() {
       setError('AltynZ Wallet did not respond. Check the Wallet preview and try again.');
     }, 15000);
     window.addEventListener('message', onMessage);
-    target.postMessage({ type: 'ALTYNZ_WALLET_HELLO', version: 1, requestId: id }, walletOrigin);
+    const sendHello = () => target.postMessage({ type: 'ALTYNZ_WALLET_HELLO', version: 1, requestId: id }, walletOrigin);
+    sendHello();
+    retry = window.setInterval(sendHello, 500);
   }
 
   async function authenticateWalletSession(walletSession: WalletSession, walletOrigin: string) {

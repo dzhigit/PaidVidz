@@ -576,10 +576,12 @@ function requestWalletChallengeSignature(
 function LandingPage({
   onConnect,
   connecting,
+  authStep,
   error,
 }: {
   onConnect: () => void;
   connecting: boolean;
+  authStep: 'idle' | 'access' | 'signature';
   error: string;
 }) {
   return (
@@ -602,11 +604,17 @@ function LandingPage({
               Create an order, pay with Altynka and follow every impression from one simple cabinet.
             </p>
             <button className="connect-button" type="button" onClick={onConnect} disabled={connecting}>
-              <span>{connecting ? 'Connecting to AltynZ…' : 'Sign in with AltynZ'}</span>
+              <span>{connecting
+                ? authStep === 'signature' ? 'Waiting for signature…' : 'Waiting for wallet approval…'
+                : 'Connect AltynZ Wallet'}</span>
               <span aria-hidden="true">↗</span>
             </button>
             {error && <p className="connect-error" role="alert">{error}</p>}
-            <p className="connect-hint">Connect using your unlocked AltynZ Wallet. No separate account required.</p>
+            <p className="connect-hint">{connecting
+              ? authStep === 'signature'
+                ? 'Step 2 of 2 · Sign the one-time login message in AltynZ Wallet.'
+                : 'Step 1 of 2 · Approve access to your public wallet address in AltynZ Wallet.'
+              : 'Step 1: approve wallet access. Step 2: sign a one-time login message. No separate account required.'}</p>
           </div>
 
           <div className="hero-visual" aria-hidden="true">
@@ -645,6 +653,7 @@ function LandingPage({
 export default function App() {
   const [session, setSession] = useState<WalletSession | null>(null);
   const [connecting, setConnecting] = useState(false);
+  const [authStep, setAuthStep] = useState<'idle' | 'access' | 'signature'>('idle');
   const [error, setError] = useState('');
   const [requestId, setRequestId] = useState('');
   const [popupHandshakeStarted, setPopupHandshakeStarted] = useState(false);
@@ -661,6 +670,7 @@ export default function App() {
 
   async function authenticateWalletSession(walletSession: WalletSession, origin: string) {
     setConnecting(true);
+    setAuthStep('signature');
     setError('');
     try {
       const challengeResponse = await fetch('/api/auth/challenge', {
@@ -707,6 +717,7 @@ export default function App() {
       setError(cause instanceof Error ? cause.message : 'Wallet authentication failed.');
     } finally {
       setConnecting(false);
+      setAuthStep('idle');
     }
   }
 
@@ -891,6 +902,7 @@ export default function App() {
 
   function connectWallet() {
     setError('');
+    setAuthStep('access');
     setConnecting(true);
     setWalletPopupReady(false);
     setRequestId('');
@@ -903,6 +915,7 @@ export default function App() {
     );
     if (!popup) {
       setConnecting(false);
+      setAuthStep('idle');
       setError('Your browser blocked the AltynZ Wallet popup. Allow pop-ups for PaidVidz and try again.');
       return;
     }
@@ -925,5 +938,5 @@ export default function App() {
   }
 
   if (session) return <CabinetApp advertiserAddress={session.address} onLogout={logoutWalletSession} />;
-  return <LandingPage onConnect={connectWallet} connecting={connecting} error={error} />;
+  return <LandingPage onConnect={connectWallet} connecting={connecting} authStep={authStep} error={error} />;
 }

@@ -663,12 +663,11 @@ export default function App() {
   // overwriting the newly authenticated session with a stale null response.
   const sessionRevisionRef = useRef(0);
   const handshakeIdRef = useRef('');
+  const isVercelPreview = window.location.hostname.includes('-git-');
   const walletOrigin = CONFIGURED_WALLET_ORIGIN || (
-    window.location.hostname === 'paidvidz.altynz.cc'
-      ? 'https://wallet.altynz.cc'
-      : window.location.hostname.endsWith('.vercel.app')
-        ? 'https://gpt-bridge-approval-fix.zwallet.pages.dev'
-        : 'https://zwallet.pages.dev'
+    isVercelPreview
+      ? 'https://gpt-bridge-approval-fix.zwallet.pages.dev'
+      : 'https://wallet.altynz.cc'
   );
 
   async function authenticateWalletSession(walletSession: WalletSession, origin: string) {

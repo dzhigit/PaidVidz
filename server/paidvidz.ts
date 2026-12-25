@@ -820,8 +820,8 @@ paidVidzRouter.get('/orders', async (req, res) => {
   const db = getDatabase();
   if (!db) return res.status(503).json({ error: 'shared_turso_not_configured' });
   try {
-     await ensureAdsSchema(db);
-   const result = await db.execute({
+    await ensureAdsSchema(db);
+    const result = await db.execute({
       sql: `SELECT v.id AS video_id, v.title, v.video_url, v.provider_video_id,
           v.placement, v.status AS video_status, v.created_at,
           o.id, o.impressions_ordered, o.impressions_served, o.status AS order_status,

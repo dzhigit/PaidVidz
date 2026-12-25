@@ -14,7 +14,8 @@ export const paidVidzRouter = Router();
 
 const APP_ORIGIN = process.env.PAIDVIDZ_APP_ORIGIN || 'https://paid-vidz.vercel.app';
 const SESSION_COOKIE = 'paidvidz_session';
-const SESSION_TTL_SECONDS = 12 * 60 * 60;
+const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+const SESSION_RENEWAL_INTERVAL_SECONDS = 24 * 60 * 60;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const CLOCK_SKEW_MS = 60 * 1000;
 const IMPRESSION_PLANS = new Set([1000, 2500, 5000, 10000]);
@@ -26,6 +27,7 @@ type DatabaseClient = ReturnType<typeof createClient>;
 
 let database: DatabaseClient | null = null;
 let schemaReady: Promise<void> | null = null;
+let adsSchemaReady: Promise<void> | null = null;
 
 function getDatabase(): DatabaseClient | null {
   const url = process.env.TURSO_URL || process.env.TURSO_DATABASE_URL;
@@ -86,6 +88,72 @@ async function ensureSchema(db: DatabaseClient): Promise<void> {
   await schemaReady;
 }
 
+async function ensureAdsSchema(db: DatabaseClient): Promise<void> {
+  if (!adsSchemaReady) {
+    adsSchemaReady = (async () => {
+      await ensureSchema(db);
+      // Match the canonical shared ZeroMiner Turso schema. IF NOT EXISTS keeps
+      // existing campaigns, orders, payments, and impressions untouched.
+      await db.execute(`CREATE TABLE IF NOT EXISTS ad_videos (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        video_url TEXT NOT NULL,
+        provider TEXT NOT NULL DEFAULT 'youtube',
+        provider_video_id TEXT,
+        author_user_id TEXT NOT NULL,
+        author_name TEXT,
+        advertiser_user_id TEXT,
+        placement TEXT NOT NULL DEFAULT 'runner_top',
+        status TEXT NOT NULL DEFAULT 'draft',
+        duration_seconds INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`);
+      await db.execute(`CREATE INDEX IF NOT EXISTS idx_ad_videos_status_placement
+        ON ad_videos (status, placement, created_at DESC)`);
+      await db.execute(`CREATE TABLE IF NOT EXISTS ad_orders (
+        id TEXT PRIMARY KEY,
+        video_id TEXT NOT NULL REFERENCES ad_videos(id),
+        advertiser_user_id TEXT NOT NULL,
+        impressions_ordered INTEGER NOT NULL CHECK (impressions_ordered > 0),
+        impressions_served INTEGER NOT NULL DEFAULT 0 CHECK (impressions_served >= 0),
+        starts_at INTEGER,
+        ends_at INTEGER,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`);
+      await db.execute(`CREATE INDEX IF NOT EXISTS idx_ad_orders_video_status
+        ON ad_orders (video_id, status)`);
+      await db.execute(`CREATE TABLE IF NOT EXISTS ad_order_details (
+        order_id TEXT PRIMARY KEY REFERENCES ad_orders(id),
+        payment_method TEXT NOT NULL DEFAULT 'coins',
+        currency TEXT NOT NULL DEFAULT 'coins',
+        price_minor INTEGER NOT NULL,
+        payment_status TEXT NOT NULL DEFAULT 'pending',
+        idempotency_key TEXT UNIQUE,
+        payment_ref TEXT,
+        paid_at INTEGER,
+        created_at INTEGER NOT NULL
+      )`);
+      await db.execute(`CREATE TABLE IF NOT EXISTS ad_impressions (
+        id TEXT PRIMARY KEY,
+        order_id TEXT NOT NULL REFERENCES ad_orders(id),
+        video_id TEXT NOT NULL REFERENCES ad_videos(id),
+        viewer_user_id TEXT,
+        impression_key TEXT NOT NULL UNIQUE,
+        viewed_at INTEGER NOT NULL
+      )`);
+      await db.execute(`CREATE INDEX IF NOT EXISTS idx_ad_impressions_order_viewed
+        ON ad_impressions (order_id, viewed_at DESC)`);
+    })().catch((error) => {
+      adsSchemaReady = null;
+      throw error;
+    });
+  }
+  await adsSchemaReady;
+}
+
 function clean(value: unknown, max = 500): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
 }
@@ -94,19 +162,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isAllowedAppOrigin(origin: string): boolean {
+export function isTrustedPaidVidzOrigin(
+  origin: string,
+  primaryOrigin = APP_ORIGIN,
+  additionalOrigins: string[] = [],
+): boolean {
   if (!origin) return false;
   try {
     const parsed = new URL(origin);
     if (parsed.protocol !== 'https:' || parsed.origin !== origin) return false;
-    const configured = (process.env.PAIDVIDZ_PREVIEW_APP_ORIGINS || '')
-      .split(/[;,\\n]/)
-      .map((entry) => entry.trim())
-      .filter(Boolean);
-    return origin === APP_ORIGIN || configured.includes(origin);
+    return origin === primaryOrigin || additionalOrigins.includes(origin);
   } catch {
     return false;
   }
+}
+
+function configuredOrigins(...values: Array<string | undefined>): string[] {
+  return values.flatMap((value) => (value || '').split(/[;,\n]/))
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+function isAllowedAppOrigin(origin: string): boolean {
+  return isTrustedPaidVidzOrigin(
+    origin,
+    APP_ORIGIN,
+    configuredOrigins(
+      process.env.PAIDVIDZ_ALLOWED_APP_ORIGINS,
+      process.env.PAIDVIDZ_PREVIEW_APP_ORIGINS,
+    ),
+  );
 }
 
 function exactAppOrigin(req: Request, res: Response): boolean {
@@ -245,7 +330,14 @@ function parseCookie(req: Request, name: string): string | null {
   return null;
 }
 
-type AuthSession = { address: string; chain: string; network: string; exp: number };
+type AuthSession = { address: string; chain: string; network: string; iat: number; exp: number };
+
+export function shouldRenewPaidVidzSession(
+  session: Pick<AuthSession, 'iat'>,
+  now = Date.now(),
+): boolean {
+  return now - session.iat >= SESSION_RENEWAL_INTERVAL_SECONDS * 1000;
+}
 
 function sessionSecret(): string | null {
   const secret = process.env.PAIDVIDZ_SESSION_SECRET;
@@ -284,11 +376,17 @@ function readSession(req: Request): AuthSession | null {
     const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Record<string, unknown>;
     const chain = typeof decoded.chain === 'string' ? decoded.chain : 'ZeroChain';
     const network = typeof decoded.network === 'string' ? decoded.network : '';
+    const issuedAt = decoded.iat;
+    const expiresAt = decoded.exp;
     const adapter = walletAuthAdapters.get(chain);
     if (typeof decoded.address !== 'string' || !adapter
       || !adapter.supportsNetwork(network) || !adapter.isValidAddress(decoded.address, network)
-      || typeof decoded.exp !== 'number' || decoded.exp <= Date.now()) return null;
-    return { address: decoded.address, chain, network, exp: decoded.exp };
+      || typeof issuedAt !== 'number' || !Number.isSafeInteger(issuedAt)
+      || issuedAt > Date.now() + CLOCK_SKEW_MS
+      || typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt)
+      || expiresAt <= Date.now() || expiresAt <= issuedAt
+      || expiresAt - issuedAt > SESSION_TTL_SECONDS * 1000) return null;
+    return { address: decoded.address, chain, network, iat: issuedAt, exp: expiresAt };
   } catch {
     return null;
   }
@@ -299,6 +397,11 @@ function requireSession(req: Request, res: Response): AuthSession | null {
   if (!session) {
     res.status(401).json({ error: 'authentication_required' });
     return null;
+  }
+  // Renew only after a valid authenticated API request, at most once per 24 hours.
+  if (shouldRenewPaidVidzSession(session)) {
+    const now = Date.now();
+    setSessionCookie(res, createSessionToken(session.address, session.chain, session.network, now));
   }
   return session;
 }
@@ -539,7 +642,7 @@ paidVidzRouter.get('/moderation/queue', async (req, res) => {
   const db = getDatabase();
   if (!db) return res.status(503).json({ error: 'shared_turso_not_configured' });
   try {
-    await ensureSchema(db);
+    await ensureAdsSchema(db);
     const result = await db.execute({
       sql: `SELECT v.id AS video_id, v.title, v.video_url, v.provider_video_id,
           v.status AS video_status, v.created_at, v.author_name,
@@ -595,7 +698,7 @@ paidVidzRouter.post('/moderation/orders/:orderId/review', async (req, res) => {
 
   let tx: Awaited<ReturnType<DatabaseClient['transaction']>> | null = null;
   try {
-    await ensureSchema(db);
+    await ensureAdsSchema(db);
     tx = await db.transaction('write');
     const current = await tx.execute({
       sql: `SELECT v.id AS video_id, v.status AS video_status, o.status AS order_status,
@@ -663,7 +766,7 @@ paidVidzRouter.get('/orders/:orderId', async (req, res) => {
   if (!orderId) return res.status(400).json({ error: 'invalid_order_id' });
 
   try {
-    await ensureSchema(db);
+    await ensureAdsSchema(db);
     const result = await db.execute({
       sql: `SELECT v.id AS video_id, v.title, v.video_url, v.provider_video_id,
           v.placement, v.status AS video_status, v.created_at,
@@ -717,6 +820,7 @@ paidVidzRouter.get('/orders', async (req, res) => {
   const db = getDatabase();
   if (!db) return res.status(503).json({ error: 'shared_turso_not_configured' });
   try {
+    await ensureAdsSchema(db);
     const result = await db.execute({
       sql: `SELECT v.id AS video_id, v.title, v.video_url, v.provider_video_id,
           v.placement, v.status AS video_status, v.created_at,
@@ -767,7 +871,7 @@ paidVidzRouter.post('/orders', async (req, res) => {
   const orderId = randomBytes(16).toString('hex');
   let tx: Awaited<ReturnType<DatabaseClient['transaction']>> | null = null;
   try {
-    await ensureSchema(db);
+    await ensureAdsSchema(db);
     tx = await db.transaction('write');
     const existing = await tx.execute({
       sql: `SELECT v.id AS video_id, v.title, v.video_url, v.provider_video_id,

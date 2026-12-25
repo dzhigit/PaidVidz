@@ -576,10 +576,12 @@ function requestWalletChallengeSignature(
 function LandingPage({
   onConnect,
   connecting,
+  authStep,
   error,
 }: {
   onConnect: () => void;
   connecting: boolean;
+  authStep: 'idle' | 'access' | 'signature';
   error: string;
 }) {
   return (
@@ -602,11 +604,17 @@ function LandingPage({
               Create an order, pay with Altynka and follow every impression from one simple cabinet.
             </p>
             <button className="connect-button" type="button" onClick={onConnect} disabled={connecting}>
-              <span>{connecting ? 'Connecting to AltynZ…' : 'Sign in with AltynZ'}</span>
+              <span>{connecting
+                ? authStep === 'signature' ? 'Waiting for signature…' : 'Waiting for wallet approval…'
+                : 'Connect AltynZ Wallet'}</span>
               <span aria-hidden="true">↗</span>
             </button>
             {error && <p className="connect-error" role="alert">{error}</p>}
-            <p className="connect-hint">Connect using your unlocked AltynZ Wallet. No separate account required.</p>
+            <p className="connect-hint">{connecting
+              ? authStep === 'signature'
+                ? 'Step 2 of 2 · Sign the one-time login message in AltynZ Wallet.'
+                : 'Step 1 of 2 · Approve access to your public wallet address in AltynZ Wallet.'
+              : 'Step 1: approve wallet access. Step 2: sign a one-time login message. No separate account required.'}</p>
           </div>
 
           <div className="hero-visual" aria-hidden="true">
@@ -645,60 +653,26 @@ function LandingPage({
 export default function App() {
   const [session, setSession] = useState<WalletSession | null>(null);
   const [connecting, setConnecting] = useState(false);
+  const [authStep, setAuthStep] = useState<'idle' | 'access' | 'signature'>('idle');
   const [error, setError] = useState('');
   const [requestId, setRequestId] = useState('');
-  const [walletModalOpen, setWalletModalOpen] = useState(false);
-  const [walletFrameReady, setWalletFrameReady] = useState(false);
-  const walletFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const [popupHandshakeStarted, setPopupHandshakeStarted] = useState(false);
+  const [walletPopupReady, setWalletPopupReady] = useState(false);
+  const walletPopupRef = useRef<Window | null>(null);
+  // Prevent an older session refresh (started before wallet login completed) from
+  // overwriting the newly authenticated session with a stale null response.
+  const sessionRevisionRef = useRef(0);
+  const handshakeIdRef = useRef('');
+  const isVercelPreview = window.location.hostname.includes('-git-');
   const walletOrigin = CONFIGURED_WALLET_ORIGIN || (
-    window.location.hostname === 'paidvidz.altynz.cc'
-      ? 'https://wallet.altynz.cc'
-      : window.location.hostname === 'paid-vidz-git-gpt-developer-rashidik-projects.vercel.app'
-        ? 'https://2cb4c571.zwallet.pages.dev'
-        : 'https://zwallet.pages.dev'
+    isVercelPreview
+      ? 'https://gpt-bridge-approval-fix.zwallet.pages.dev'
+      : 'https://altynz.cc'
   );
 
-  function handleWalletFrameLoad() {
-    console.info('[PaidVidz Bridge] Wallet iframe loaded.');
-    const target = walletFrameRef.current?.contentWindow;
-    if (!target) return;
-    setWalletFrameReady(false);
-    const id = globalThis.crypto?.randomUUID?.()
-      ?? `paidvidz-hello-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    let retry: number | undefined;
-    const cleanup = () => {
-      window.removeEventListener('message', onMessage);
-      window.clearTimeout(timeout);
-      if (retry !== undefined) window.clearInterval(retry);
-    };
-    const onMessage = (event: MessageEvent<unknown>) => {
-      if (event.source !== target || event.origin !== walletOrigin || !event.data || typeof event.data !== 'object') return;
-      const data = event.data as { type?: string; version?: number; requestId?: string; ready?: boolean; error?: string };
-      if (data.type !== 'ALTYNZ_WALLET_READY' || data.version !== 1 || data.requestId !== id) return;
-      cleanup();
-      console.info('[PaidVidz Bridge] Wallet READY received:', { ready: data.ready, error: data.error || null });
-      if (data.ready) setWalletFrameReady(true);
-      else {
-        setConnecting(false);
-        setWalletModalOpen(false);
-        setError(data.error || 'AltynZ Wallet rejected the connection origin.');
-      }
-    };
-    const timeout = window.setTimeout(() => {
-      cleanup();
-      setConnecting(false);
-      setWalletModalOpen(false);
-      setError('AltynZ Wallet did not respond. Check the Wallet preview and try again.');
-    }, 15000);
-    window.addEventListener('message', onMessage);
-    const sendHello = () => target.postMessage({ type: 'ALTYNZ_WALLET_HELLO', version: 1, requestId: id }, walletOrigin);
-    console.info('[PaidVidz Bridge] Sending HELLO to Wallet:', walletOrigin);
-    sendHello();
-    retry = window.setInterval(sendHello, 500);
-  }
-
-  async function authenticateWalletSession(walletSession: WalletSession, walletOrigin: string) {
+  async function authenticateWalletSession(walletSession: WalletSession, origin: string) {
     setConnecting(true);
+    setAuthStep('signature');
     setError('');
     try {
       const challengeResponse = await fetch('/api/auth/challenge', {
@@ -714,8 +688,8 @@ export default function App() {
 
       const proof = await requestWalletChallengeSignature(
         challengeData.challenge,
-        walletOrigin,
-        walletFrameRef.current?.contentWindow ?? null,
+        origin,
+        walletPopupRef.current,
       );
       const verifyResponse = await fetch('/api/auth/verify', {
         method: 'POST',
@@ -737,16 +711,16 @@ export default function App() {
         || verifyData.session.chain !== walletSession.chain) {
         throw new Error('The server returned a different wallet session.');
       }
+      sessionRevisionRef.current += 1;
       setSession(verifyData.session);
-      setWalletModalOpen(false);
-      setWalletFrameReady(false);
+      walletPopupRef.current = null;
+      setWalletPopupReady(false);
       setRequestId('');
     } catch (cause) {
-      setWalletModalOpen(false);
-      setWalletFrameReady(false);
       setError(cause instanceof Error ? cause.message : 'Wallet authentication failed.');
     } finally {
       setConnecting(false);
+      setAuthStep('idle');
     }
   }
 
@@ -757,6 +731,7 @@ export default function App() {
     const refreshSession = async () => {
       if (checking || document.visibilityState === 'hidden') return;
       checking = true;
+      const requestRevision = sessionRevisionRef.current;
       try {
         const response = await fetch('/api/auth/session', {
           credentials: 'include',
@@ -764,7 +739,7 @@ export default function App() {
         });
         if (!response.ok) return;
         const data = await response.json() as { session?: WalletSession | null };
-        if (!active) return;
+        if (!active || requestRevision !== sessionRevisionRef.current) return;
         const savedSession = data.session;
         if (savedSession?.address && savedSession.chain && savedSession.network) {
           setSession(savedSession);
@@ -795,26 +770,100 @@ export default function App() {
     };
   }, []);
 
+  // The wallet is opened as a first-party popup, not a third-party iframe.
+  // This keeps its origin-scoped SharedWorker and unlocked session available.
   useEffect(() => {
-    if (!requestId || !walletFrameReady) return;
-    const target = walletFrameRef.current?.contentWindow;
-    if (!target) {
+    if (!popupHandshakeStarted) return;
+    const target = walletPopupRef.current;
+    const handshakeId = handshakeIdRef.current;
+    if (!target || !handshakeId) return;
+
+    let ready = false;
+    let retry = 0;
+    let timeout = 0;
+    const sendHello = () => {
+      if (target.closed) {
+        window.clearInterval(retry);
+        window.clearTimeout(timeout);
+        setPopupHandshakeStarted(false);
+        setConnecting(false);
+        setError('AltynZ Wallet was closed before it could connect. Try again.');
+        return;
+      }
+      try {
+        target.postMessage({
+          type: 'ALTYNZ_WALLET_HELLO',
+          version: 1,
+          requestId: handshakeId,
+        }, walletOrigin);
+      } catch {
+        // The popup may still be navigating; retry until it is ready.
+      }
+    };
+    const onMessage = (event: MessageEvent<unknown>) => {
+      if (event.source !== target || event.origin !== walletOrigin || !event.data || typeof event.data !== 'object') return;
+      const data = event.data as { type?: string; version?: number; requestId?: string; ready?: boolean; error?: string };
+      if (data.type !== 'ALTYNZ_WALLET_READY' || data.version !== 1 || data.requestId !== handshakeId) return;
+      if (ready) return;
+      ready = true;
+      window.clearInterval(retry);
+      window.clearTimeout(timeout);
+      setPopupHandshakeStarted(false);
+      console.info('[PaidVidz Bridge] Wallet popup READY received:', { ready: data.ready, error: data.error || null });
+      if (!data.ready) {
+        setConnecting(false);
+        setError(data.error || 'AltynZ Wallet rejected the connection origin.');
+        return;
+      }
+      setWalletPopupReady(true);
+      setRequestId(globalThis.crypto?.randomUUID?.()
+        ?? `paidvidz-session-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    };
+
+    retry = window.setInterval(sendHello, 400);
+    timeout = window.setTimeout(() => {
+      if (ready) return;
+      window.clearInterval(retry);
+      setPopupHandshakeStarted(false);
       setConnecting(false);
-      setWalletModalOpen(false);
-      setError('AltynZ Wallet popup could not be loaded.');
+      setError('AltynZ Wallet did not respond. Keep the Wallet popup open, complete any access check, and try again.');
+    }, 120_000);
+    window.addEventListener('message', onMessage);
+    sendHello();
+
+    return () => {
+      window.removeEventListener('message', onMessage);
+      window.clearInterval(retry);
+      window.clearTimeout(timeout);
+    };
+  }, [popupHandshakeStarted, walletOrigin]);
+
+  useEffect(() => {
+    if (!requestId || !walletPopupReady) return;
+    const target = walletPopupRef.current;
+    if (!target || target.closed) {
+      setConnecting(false);
+      setWalletPopupReady(false);
+      setRequestId('');
+      setError('AltynZ Wallet popup is no longer available. Reopen the connection and try again.');
       return;
     }
+
     const handleMessage = (event: MessageEvent<WalletBridgeResponse>) => {
       if (event.source !== target || event.origin !== walletOrigin) return;
       const data = event.data;
       if (!data || data.type !== 'ALTYNZ_WALLET_RESPONSE' || data.version !== 1 || data.requestId !== requestId) return;
 
       setRequestId('');
-      console.info('[PaidVidz Bridge] Wallet getSession response received:', { ok: data.ok, hasSession: Boolean(data.session?.address && data.session.chain), requestId: data.requestId, error: data.error || null });
-      if (!data.ok || !data.session?.address || !data.session.chain) {
+      console.info('[PaidVidz Bridge] Wallet getSession response received:', {
+        ok: data.ok,
+        hasSession: Boolean(data.session?.address && data.session.chain),
+        requestId: data.requestId,
+        error: data.error || null,
+      });
+      if (!data.ok || !data.session?.address || !data.session.chain || !data.session.network) {
         setConnecting(false);
-        setWalletModalOpen(false);
-        setWalletFrameReady(false);
+        setWalletPopupReady(false);
         setError(data.error || 'AltynZ Wallet did not authorize this session.');
         return;
       }
@@ -822,43 +871,63 @@ export default function App() {
     };
 
     window.addEventListener('message', handleMessage);
-    // Wallet may need time for an explicit passkey unlock and connection approval.
-    // Keep the embedded Wallet available long enough for those user actions.
     const timeout = window.setTimeout(() => {
       console.error('[PaidVidz Bridge] Timed out waiting for Wallet getSession response:', requestId);
       setConnecting(false);
-      setWalletModalOpen(false);
-      setWalletFrameReady(false);
+      setWalletPopupReady(false);
       setRequestId('');
-      setError('AltynZ Wallet did not complete the request. Reopen the connection and finish unlocking and approving it in the Wallet window.');
+      setError('AltynZ Wallet did not complete the request. Review the connection in the Wallet popup and try again.');
     }, 120_000);
-    console.info('[PaidVidz Bridge] Sending getSession request:', requestId);
+    const closeCheck = window.setInterval(() => {
+      if (!target.closed) return;
+      window.clearInterval(closeCheck);
+      window.clearTimeout(timeout);
+      window.removeEventListener('message', handleMessage);
+      setConnecting(false);
+      setWalletPopupReady(false);
+      setRequestId('');
+      setError('AltynZ Wallet popup was closed before the request finished.');
+    }, 500);
+
+    console.info('[PaidVidz Bridge] Sending getSession request to Wallet popup:', requestId);
     target.postMessage({
       type: 'ALTYNZ_WALLET_REQUEST',
       version: 1,
       requestId,
       method: 'getSession',
     }, walletOrigin);
+
     return () => {
       window.removeEventListener('message', handleMessage);
       window.clearTimeout(timeout);
+      window.clearInterval(closeCheck);
     };
-  }, [requestId, walletFrameReady]);
+  }, [requestId, walletPopupReady, walletOrigin]);
 
   function connectWallet() {
     setError('');
-    setWalletFrameReady(false);
-    setWalletModalOpen(true);
-    const id = globalThis.crypto?.randomUUID?.() ?? `paidvidz-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    setRequestId(id);
+    setAuthStep('access');
     setConnecting(true);
-  }
-
-  function closeWalletModal() {
-    setWalletModalOpen(false);
-    setWalletFrameReady(false);
+    setWalletPopupReady(false);
     setRequestId('');
-    setConnecting(false);
+
+    // window.open must run synchronously in the click handler to avoid popup blockers.
+    const popup = window.open(
+      `${walletOrigin}/bridge/connect`,
+      'altynz-wallet-bridge',
+      'popup=yes,width=480,height=760,resizable=yes,scrollbars=yes',
+    );
+    if (!popup) {
+      setConnecting(false);
+      setAuthStep('idle');
+      setError('Your browser blocked the AltynZ Wallet popup. Allow pop-ups for PaidVidz and try again.');
+      return;
+    }
+
+    walletPopupRef.current = popup;
+    handshakeIdRef.current = globalThis.crypto?.randomUUID?.()
+      ?? `paidvidz-hello-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setPopupHandshakeStarted(true);
   }
 
   async function logoutWalletSession() {
@@ -868,51 +937,11 @@ export default function App() {
     });
     const data = await response.json().catch(() => ({})) as { error?: string };
     if (!response.ok) throw new Error(data.error || 'Could not sign out.');
+    sessionRevisionRef.current += 1;
     setSession(null);
     setError('');
   }
 
   if (session) return <CabinetApp advertiserAddress={session.address} onLogout={logoutWalletSession} />;
-  return (
-    <>
-      <LandingPage onConnect={connectWallet} connecting={connecting} error={error} />
-      {walletModalOpen && (
-        <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/75 p-3 backdrop-blur-xl sm:p-6">
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-label="Connect AltynZ Wallet"
-            className="relative flex h-[min(760px,94dvh)] w-full max-w-[440px] flex-col overflow-hidden rounded-[30px] border border-white/10 bg-[#080d14] shadow-[0_30px_120px_rgba(0,0,0,.75)]"
-          >
-            <header className="flex shrink-0 items-center justify-between border-b border-white/10 px-5 py-4">
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-cyan-200/80">AltynZ Wallet</p>
-                <p className="mt-1 text-xs text-white/45">Secure connection to PaidVidz</p>
-              </div>
-              <button
-                type="button"
-                onClick={closeWalletModal}
-                aria-label="Close wallet popup"
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 text-lg text-white/60 transition hover:bg-white/10 hover:text-white"
-              >
-                ×
-              </button>
-            </header>
-            <iframe
-              ref={walletFrameRef}
-              title="AltynZ Wallet secure connection"
-              src={`${walletOrigin}/bridge/connect?embed=1`}
-              onLoad={handleWalletFrameLoad}
-              allow="publickey-credentials-get *; storage-access *"
-              referrerPolicy="strict-origin"
-              className="min-h-0 w-full flex-1 border-0 bg-[#070b10]"
-            />
-            <footer className="shrink-0 border-t border-white/10 px-5 py-3 text-center text-[10px] text-white/30">
-              Your private keys stay inside AltynZ Wallet.
-            </footer>
-          </section>
-        </div>
-      )}
-    </>
-  );
+  return <LandingPage onConnect={connectWallet} connecting={connecting} authStep={authStep} error={error} />;
 }

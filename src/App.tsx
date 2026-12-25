@@ -667,7 +667,7 @@ export default function App() {
   const walletOrigin = CONFIGURED_WALLET_ORIGIN || (
     isVercelPreview
       ? 'https://gpt-bridge-approval-fix.zwallet.pages.dev'
-      : 'https://wallet.altynz.cc'
+      : 'https://altynz.cc'
   );
 
   async function authenticateWalletSession(walletSession: WalletSession, origin: string) {

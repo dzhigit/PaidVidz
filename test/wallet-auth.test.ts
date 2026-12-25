@@ -8,6 +8,8 @@ import {
   pubkeyToAddress,
   verifyWalletChallengeSignature,
   moderatorWalletAllowed,
+  isTrustedPaidVidzOrigin,
+  shouldRenewPaidVidzSession,
 } from '../server/paidvidz.js';
 
 const privateKey = Uint8Array.from(Buffer.from('0000000000000000000000000000000000000000000000000000000000000001', 'hex'));
@@ -87,4 +89,22 @@ testCase('grants moderation only to an exact chain, network and wallet allowlist
   assert.equal(moderatorWalletAllowed(operator, `ZeroChain:mainnet:${address.toLowerCase()}`), address === address.toLowerCase());
   assert.equal(moderatorWalletAllowed(operator, `Other:mainnet:${address},ZeroChain:mainnet:${address}`), true);
   assert.equal(moderatorWalletAllowed(operator, 'ZeroChain:mainnet:another-wallet'), false);
+});
+
+
+testCase('allows only exact HTTPS origins explicitly trusted by PaidVidz', () => {
+  const primary = 'https://paid-vidz.vercel.app';
+  const additional = ['https://adz.altynz.cc'];
+  assert.equal(isTrustedPaidVidzOrigin(primary, primary, additional), true);
+  assert.equal(isTrustedPaidVidzOrigin('https://adz.altynz.cc', primary, additional), true);
+  assert.equal(isTrustedPaidVidzOrigin('http://adz.altynz.cc', primary, additional), false);
+  assert.equal(isTrustedPaidVidzOrigin('https://adz.altynz.cc.evil.example', primary, additional), false);
+  assert.equal(isTrustedPaidVidzOrigin('https://unlisted.example', primary, additional), false);
+});
+
+testCase('renews a valid PaidVidz session no more than once per 24 hours', () => {
+  const issuedAt = 1_800_000_000_000;
+  assert.equal(shouldRenewPaidVidzSession({ iat: issuedAt }, issuedAt + 23 * 60 * 60 * 1000), false);
+  assert.equal(shouldRenewPaidVidzSession({ iat: issuedAt }, issuedAt + 24 * 60 * 60 * 1000), true);
+  assert.equal(shouldRenewPaidVidzSession({ iat: issuedAt }, issuedAt + 30 * 24 * 60 * 60 * 1000), true);
 });

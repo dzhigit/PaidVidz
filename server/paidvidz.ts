@@ -14,7 +14,8 @@ export const paidVidzRouter = Router();
 
 const APP_ORIGIN = process.env.PAIDVIDZ_APP_ORIGIN || 'https://paid-vidz.vercel.app';
 const SESSION_COOKIE = 'paidvidz_session';
-const SESSION_TTL_SECONDS = 12 * 60 * 60;
+const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+const SESSION_RENEWAL_INTERVAL_SECONDS = 24 * 60 * 60;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const CLOCK_SKEW_MS = 60 * 1000;
 const IMPRESSION_PLANS = new Set([1000, 2500, 5000, 10000]);
@@ -94,19 +95,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isAllowedAppOrigin(origin: string): boolean {
+export function isTrustedPaidVidzOrigin(
+  origin: string,
+  primaryOrigin = APP_ORIGIN,
+  additionalOrigins: string[] = [],
+): boolean {
   if (!origin) return false;
   try {
     const parsed = new URL(origin);
     if (parsed.protocol !== 'https:' || parsed.origin !== origin) return false;
-    const configured = (process.env.PAIDVIDZ_PREVIEW_APP_ORIGINS || '')
-      .split(/[;,\\n]/)
-      .map((entry) => entry.trim())
-      .filter(Boolean);
-    return origin === APP_ORIGIN || configured.includes(origin);
+    return origin === primaryOrigin || additionalOrigins.includes(origin);
   } catch {
     return false;
   }
+}
+
+function configuredOrigins(...values: Array<string | undefined>): string[] {
+  return values.flatMap((value) => (value || '').split(/[;,\n]/))
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+function isAllowedAppOrigin(origin: string): boolean {
+  return isTrustedPaidVidzOrigin(
+    origin,
+    APP_ORIGIN,
+    configuredOrigins(
+      process.env.PAIDVIDZ_ALLOWED_APP_ORIGINS,
+      process.env.PAIDVIDZ_PREVIEW_APP_ORIGINS,
+    ),
+  );
 }
 
 function exactAppOrigin(req: Request, res: Response): boolean {
@@ -245,7 +263,14 @@ function parseCookie(req: Request, name: string): string | null {
   return null;
 }
 
-type AuthSession = { address: string; chain: string; network: string; exp: number };
+type AuthSession = { address: string; chain: string; network: string; iat: number; exp: number };
+
+export function shouldRenewPaidVidzSession(
+  session: Pick<AuthSession, 'iat'>,
+  now = Date.now(),
+): boolean {
+  return now - session.iat >= SESSION_RENEWAL_INTERVAL_SECONDS * 1000;
+}
 
 function sessionSecret(): string | null {
   const secret = process.env.PAIDVIDZ_SESSION_SECRET;
@@ -284,11 +309,17 @@ function readSession(req: Request): AuthSession | null {
     const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Record<string, unknown>;
     const chain = typeof decoded.chain === 'string' ? decoded.chain : 'ZeroChain';
     const network = typeof decoded.network === 'string' ? decoded.network : '';
+    const issuedAt = decoded.iat;
+    const expiresAt = decoded.exp;
     const adapter = walletAuthAdapters.get(chain);
     if (typeof decoded.address !== 'string' || !adapter
       || !adapter.supportsNetwork(network) || !adapter.isValidAddress(decoded.address, network)
-      || typeof decoded.exp !== 'number' || decoded.exp <= Date.now()) return null;
-    return { address: decoded.address, chain, network, exp: decoded.exp };
+      || typeof issuedAt !== 'number' || !Number.isSafeInteger(issuedAt)
+      || issuedAt > Date.now() + CLOCK_SKEW_MS
+      || typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt)
+      || expiresAt <= Date.now() || expiresAt <= issuedAt
+      || expiresAt - issuedAt > SESSION_TTL_SECONDS * 1000) return null;
+    return { address: decoded.address, chain, network, iat: issuedAt, exp: expiresAt };
   } catch {
     return null;
   }
@@ -299,6 +330,11 @@ function requireSession(req: Request, res: Response): AuthSession | null {
   if (!session) {
     res.status(401).json({ error: 'authentication_required' });
     return null;
+  }
+  // Renew only after a valid authenticated API request, at most once per 24 hours.
+  if (shouldRenewPaidVidzSession(session)) {
+    const now = Date.now();
+    setSessionCookie(res, createSessionToken(session.address, session.chain, session.network, now));
   }
   return session;
 }

@@ -14,7 +14,8 @@ Configure the required values in `.env`:
 - `TURSO_URL` and `TURSO_AUTH_TOKEN`: the shared Turso database used by the advertising delivery service.
 - `PAIDVIDZ_SESSION_SECRET`: at least 32 random characters (for example, `openssl rand -hex 32`).
 - `PAIDVIDZ_MODERATOR_WALLETS`: comma-, semicolon- or newline-separated exact operator identities in `Chain:network:address` format. Operators authenticate through the same AltynZ wallet challenge flow as advertisers.
-- `PAIDVIDZ_APP_ORIGIN`: the exact HTTPS origin of this deployment.
+- `PAIDVIDZ_APP_ORIGIN`: the primary exact HTTPS origin of this deployment.
+- `PAIDVIDZ_ALLOWED_APP_ORIGINS`: optional comma-, semicolon- or newline-separated exact HTTPS aliases.
 - `PAIDVIDZ_PRICE_PER_1000_IMPRESSIONS_USD_CENTS=100`: $1.00 per 1,000 impressions.
 - `PAIDVIDZ_PAYMENT_CURRENCY=USD`.
 
@@ -44,7 +45,7 @@ Vercel serves the Vite `dist` output and routes `/api/*` through `api/[...path].
 2. The advertiser explicitly approves the connection in the wallet.
 3. PaidVidz asks its backend for a short-lived, one-time challenge.
 4. The wallet displays a separate sign-in confirmation and signs the canonical `ALTYNZ_WALLET_AUTH/v1` message.
-5. The backend verifies the secp256k1 signature, derives the address from the public key using the configured ZeroChain network prefix, atomically consumes the nonce and issues an HttpOnly, Secure, SameSite=Lax session cookie.
+5. The backend verifies the secp256k1 signature, derives the address from the public key using the configured ZeroChain network prefix, atomically consumes the nonce and issues a 30-day HttpOnly, Secure, SameSite=Lax session cookie. Authenticated API activity renews it at most once per 24 hours; passive session checks do not extend the session.
 
 The private key never leaves AltynZ Wallet. Challenge signing is not a transaction and does not incur a network fee. Client-supplied wallet addresses are never used as authentication proof.
 
